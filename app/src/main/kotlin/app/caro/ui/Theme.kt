@@ -1,6 +1,7 @@
 package app.caro.ui
 
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountBalance
 import androidx.compose.material.icons.filled.Favorite
@@ -45,8 +46,12 @@ private val Dark = darkColorScheme(
 )
 
 @Composable
-fun CaroTheme(content: @Composable () -> Unit) {
-    MaterialTheme(colorScheme = if (isSystemInDarkTheme()) Dark else Light, content = content)
+fun CaroTheme(theme: String = "auto", content: @Composable () -> Unit) {
+    val dark = when (theme) { "day" -> false; "night" -> true; else -> isSystemInDarkTheme() }
+    MaterialTheme(colorScheme = if (dark) Dark else Light) {
+        // A Surface sets the right text colour for everything inside (fixes black text on a dark background).
+        androidx.compose.material3.Surface(color = MaterialTheme.colorScheme.background, modifier = androidx.compose.ui.Modifier.fillMaxSize(), content = content)
+    }
 }
 
 /** Icons people can pick for a saved place. */

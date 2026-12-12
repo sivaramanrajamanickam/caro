@@ -70,7 +70,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        setContent { CaroTheme { Root(vm) } }
+        setContent { val st by vm.settings.collectAsState(); CaroTheme(st?.theme ?: "auto") { Root(vm) } }
     }
 
     override fun onStart() {

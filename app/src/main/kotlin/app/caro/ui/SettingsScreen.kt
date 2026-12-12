@@ -2,6 +2,7 @@ package app.caro.ui
 
 import android.app.DatePickerDialog
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -48,6 +49,13 @@ fun SettingsScreen(vm: MainViewModel, onBack: () -> Unit) {
     var confirmDelete by remember { mutableStateOf(false) }
     Scaffold(topBar = { TopAppBar(title = { Text("Settings") }, navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } }) }) { pad ->
         Column(Modifier.fillMaxSize().padding(pad).verticalScroll(rememberScrollState()).padding(horizontal = 18.dp)) {
+            Section("Appearance")
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf("auto" to "Auto (follow phone)", "day" to "Day", "night" to "Night").forEach { (k, l) ->
+                    androidx.compose.material3.FilterChip(selected = s.theme == k, onClick = { vm.setTheme(k) }, label = { Text(l) })
+                }
+            }
+
             Section("Voice & alerts")
             Toggle("Spoken directions", s.voice, vm::setVoice)
             Toggle("Warn about sharp bends", s.alertBends) { vm.setAlerts(it, s.alertTraffic, s.alertLanes) }

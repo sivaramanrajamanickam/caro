@@ -210,6 +210,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun setConsent(v: Boolean) = viewModelScope.launch { c.settings.setConsent(v); c.settings.ensureDriverId() }
     fun setShare(v: Boolean) = viewModelScope.launch { c.settings.setShare(v) }
     fun setVoice(v: Boolean) = viewModelScope.launch { c.settings.setVoice(v) }
+    fun setTheme(v: String) = viewModelScope.launch { c.settings.setTheme(v) }
     fun setAlerts(b: Boolean, t: Boolean, l: Boolean) = viewModelScope.launch { c.settings.setAlerts(b, t, l) }
     fun setWeekend(w: WeekendRule) = viewModelScope.launch { c.settings.setWeekend(w) }
     fun addHoliday(d: LocalDate) = viewModelScope.launch { c.settings.setHolidays(c.settings.current().holidays + d) }

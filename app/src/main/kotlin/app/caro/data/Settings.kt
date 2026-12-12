@@ -53,6 +53,7 @@ data class CaroSettings(
     val alertTraffic: Boolean,
     val alertLanes: Boolean,
     val server: ServerConfig,
+    val theme: String = "auto",   // auto | day | night
 )
 
 class SettingsRepo(private val ctx: Context) {
@@ -64,6 +65,7 @@ class SettingsRepo(private val ctx: Context) {
         val calN = intPreferencesKey("cal_n")
         val calOn = booleanPreferencesKey("cal_on")
         val weekend = stringPreferencesKey("weekend")
+        val theme = stringPreferencesKey("theme")
         val holidays = stringPreferencesKey("holidays")
         val mode = stringPreferencesKey("mode")
         val avoidTolls = booleanPreferencesKey("avoid_tolls")
@@ -97,6 +99,7 @@ class SettingsRepo(private val ctx: Context) {
         mode = runCatching { RouteMode.valueOf(p[K.mode] ?: "") }.getOrDefault(RouteMode.FASTEST),
         prefs = PersonalPrefs(p[K.avoidTolls] ?: false, p[K.avoidMotorways] ?: false, p[K.reliability] ?: 0.5, p[K.fewerTurns] ?: false, p[K.avoidMinor] ?: false),
         voice = p[K.voice] ?: true,
+        theme = p[K.theme] ?: "auto",
         alertBends = p[K.bends] ?: true,
         alertTraffic = p[K.traffic] ?: true,
         alertLanes = p[K.lanes] ?: true,
@@ -131,6 +134,7 @@ class SettingsRepo(private val ctx: Context) {
         it[K.fewerTurns] = p.fewerTurns; it[K.avoidMinor] = p.avoidMinorRoads
     }
     suspend fun setVoice(v: Boolean) = ctx.store.edit { it[K.voice] = v }
+    suspend fun setTheme(v: String) = ctx.store.edit { it[K.theme] = v }
     suspend fun setAlerts(bends: Boolean, traffic: Boolean, lanes: Boolean) = ctx.store.edit { it[K.bends] = bends; it[K.traffic] = traffic; it[K.lanes] = lanes }
     suspend fun setServer(osrm: String, photon: String, weather: String, tiles: String, sbUrl: String, sbKey: String) = ctx.store.edit {
         it[K.osrm] = osrm.trim(); it[K.photon] = photon.trim(); it[K.weather] = weather.trim(); it[K.tiles] = tiles.trim()
