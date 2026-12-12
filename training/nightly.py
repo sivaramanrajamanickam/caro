@@ -166,6 +166,33 @@ def describe_problem(url: str) -> str:
     return ""
 
 
+POOLER_REGIONS = ["ap-southeast-1", "ap-southeast-2", "ap-south-1", "ap-northeast-1", "us-east-1", "eu-central-1"]
+
+
+def connect(url: str) -> psycopg.Connection:
+    """Connects; if the direct (IPv6-only) Supabase host is unreachable from GitHub, tries the IPv4 session pooler."""
+    try:
+        return psycopg.connect(url, autocommit=False, connect_timeout=15)
+    except psycopg.OperationalError as e:
+        from urllib.parse import urlsplit, urlunsplit
+        u = urlsplit(url)
+        host = u.hostname or ""
+        if not (host.startswith("db.") and host.endswith(".supabase.co")):
+            raise
+        ref = host.split(".")[1]
+        print("Direct database address is IPv6-only here; trying Supabase's session pooler instead.")
+        for prefix in ("aws-0", "aws-1"):
+            for region in POOLER_REGIONS:
+                netloc = f"postgres.{ref}:{u.password}@{prefix}-{region}.pooler.supabase.com:5432"
+                try:
+                    conn = psycopg.connect(urlunsplit((u.scheme, netloc, u.path or "/postgres", u.query, "")), autocommit=False, connect_timeout=8)
+                    print(f"Connected through the {region} pooler. Tip: save the Session pooler string as SUPABASE_DB_URL to skip this search.")
+                    return conn
+                except psycopg.OperationalError:
+                    continue
+        raise e
+
+
 def main() -> int:
     url = clean_db_url(os.environ.get("SUPABASE_DB_URL", ""))
     if not url:
@@ -175,7 +202,7 @@ def main() -> int:
     if problem:
         print("::error::" + problem)
         return 1
-    with psycopg.connect(url, autocommit=False) as conn:
+    with connect(url) as conn:
         apply_schema(conn)
         ensure_partitions(conn)
         if "--schema-only" in sys.argv:
