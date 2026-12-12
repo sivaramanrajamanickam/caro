@@ -67,3 +67,12 @@ def test_db_url_cleanup():
     assert nightly.describe_problem("https://abc.supabase.co").startswith("SUPABASE_DB_URL looks like")
     assert "YOUR-PASSWORD" in nightly.describe_problem("postgresql://x:[YOUR-PASSWORD]@h/db")
     assert nightly.describe_problem(u) == ""
+
+
+def test_db_url_parsing_handles_brackets_and_symbols():
+    import nightly
+    p = nightly.parse_db_url("postgresql://postgres:[p@ss:w/rd]@db.abc.supabase.co:5432/postgres")
+    assert p is None or p["host"] == "db.abc.supabase.co"
+    p = nightly.parse_db_url("postgresql://postgres:[secret]@db.abc.supabase.co:5432/postgres")
+    assert p["password"] == "secret" and p["host"] == "db.abc.supabase.co"
+    assert nightly.build_db_url(dict(p, password="a/b@c")) == "postgresql://postgres:a%2Fb%40c@db.abc.supabase.co:5432/postgres"

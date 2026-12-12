@@ -169,26 +169,47 @@ def describe_problem(url: str) -> str:
 POOLER_REGIONS = ["ap-southeast-1", "ap-southeast-2", "ap-south-1", "ap-northeast-1", "us-east-1", "eu-central-1"]
 
 
+def parse_db_url(url: str):
+    """Splits postgresql://user:password@host:port/db by hand (passwords may contain characters urlsplit rejects)."""
+    import re
+    m = re.match(r"^(postgres(?:ql)?)://([^:@/]+)(?::(.*))?@([^@/:]+)(?::(\d+))?(/[^?]*)?(\?.*)?$", url)
+    if not m:
+        return None
+    scheme, user, pw, host, port, path, query = m.groups()
+    pw = pw or ""
+    if pw.startswith("[") and pw.endswith("]"):   # "[YOUR-PASSWORD]" brackets left in place
+        pw = pw[1:-1]
+    return dict(scheme=scheme, user=user, password=pw, host=host, port=port or "5432", path=path or "/postgres", query=query or "")
+
+
+def build_db_url(p: dict) -> str:
+    from urllib.parse import quote
+    return f"{p['scheme']}://{p['user']}:{quote(p['password'], safe='')}@{p['host']}:{p['port']}{p['path']}{p['query']}"
+
+
 def connect(url: str) -> psycopg.Connection:
     """Connects; if the direct (IPv6-only) Supabase host is unreachable from GitHub, tries the IPv4 session pooler."""
+    p = parse_db_url(url)
+    if p:
+        url = build_db_url(p)
     try:
         return psycopg.connect(url, autocommit=False, connect_timeout=15)
     except psycopg.OperationalError as e:
-        from urllib.parse import urlsplit, urlunsplit
-        u = urlsplit(url)
-        host = u.hostname or ""
-        if not (host.startswith("db.") and host.endswith(".supabase.co")):
+        if not p or not (p["host"].startswith("db.") and p["host"].endswith(".supabase.co")):
             raise
-        ref = host.split(".")[1]
+        ref = p["host"].split(".")[1]
         print("Direct database address is IPv6-only here; trying Supabase's session pooler instead.")
         for prefix in ("aws-0", "aws-1"):
             for region in POOLER_REGIONS:
-                netloc = f"postgres.{ref}:{u.password}@{prefix}-{region}.pooler.supabase.com:5432"
+                q = dict(p, user=f"postgres.{ref}", host=f"{prefix}-{region}.pooler.supabase.com", port="5432")
                 try:
-                    conn = psycopg.connect(urlunsplit((u.scheme, netloc, u.path or "/postgres", u.query, "")), autocommit=False, connect_timeout=8)
+                    conn = psycopg.connect(build_db_url(q), autocommit=False, connect_timeout=8)
                     print(f"Connected through the {region} pooler. Tip: save the Session pooler string as SUPABASE_DB_URL to skip this search.")
                     return conn
-                except psycopg.OperationalError:
+                except psycopg.OperationalError as e2:
+                    if "password authentication failed" in str(e2):
+                        print("::error::Reached the database, but the password in SUPABASE_DB_URL was rejected.")
+                        raise SystemExit(1)
                     continue
         raise e
 
