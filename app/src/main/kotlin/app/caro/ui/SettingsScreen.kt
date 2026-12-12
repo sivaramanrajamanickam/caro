@@ -115,6 +115,8 @@ fun SettingsScreen(vm: MainViewModel, onBack: () -> Unit) {
                 style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(vertical = 6.dp))
             Field("Main routing server (OSRM)", osrm) { osrm = it }
             Field("Backup routing server, e.g. your PC (optional)", osrmBackup) { osrmBackup = it }
+            Text("Last backup (built in, always on): German FOSSGIS server, routing.openstreetmap.de",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(start = 4.dp, bottom = 6.dp))
             Field("Main place search (Photon)", photon) { photon = it }
             Field("Backup place search, e.g. your PC (optional)", photonBackup) { photonBackup = it }
             Field("Weather (Open-Meteo)", weather) { weather = it }
