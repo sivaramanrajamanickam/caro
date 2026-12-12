@@ -143,11 +143,38 @@ def train_lightgbm(conn) -> str:
     return f"LightGBM {version}: MAE {mae:.1f}s vs statistics {base_mae:.1f}s, deployed={deploy}"
 
 
+def clean_db_url(raw: str) -> str:
+    """Accepts the common ways a connection string gets pasted (quotes, psql prefix, KEY=value, jdbc:)."""
+    url = raw.strip().strip('"').strip("'").strip()
+    if url.startswith("psql "):
+        url = url[5:].strip().strip('"').strip("'")
+    if "=" in url.split("://")[0] and not url.startswith("postgres"):
+        url = url.split("=", 1)[1].strip().strip('"').strip("'")
+    if url.startswith("jdbc:"):
+        url = url[5:]
+    return url
+
+
+def describe_problem(url: str) -> str:
+    """Explains a bad secret without printing it."""
+    if url.startswith("https://"):
+        return "SUPABASE_DB_URL looks like the project URL (https://...). It must be the Session pooler connection string starting with postgresql://"
+    if not url.startswith(("postgresql://", "postgres://")):
+        return f"SUPABASE_DB_URL must start with postgresql:// (it starts with {url[:4]!r}...)."
+    if "[YOUR-PASSWORD]" in url or "[YOUR_PASSWORD]" in url:
+        return "SUPABASE_DB_URL still contains [YOUR-PASSWORD]: replace it with your database password."
+    return ""
+
+
 def main() -> int:
-    url = os.environ.get("SUPABASE_DB_URL", "").strip()
+    url = clean_db_url(os.environ.get("SUPABASE_DB_URL", ""))
     if not url:
         print("SUPABASE_DB_URL secret not set: nothing to do (shared learning is off).")
         return 0
+    problem = describe_problem(url)
+    if problem:
+        print("::error::" + problem)
+        return 1
     with psycopg.connect(url, autocommit=False) as conn:
         apply_schema(conn)
         ensure_partitions(conn)

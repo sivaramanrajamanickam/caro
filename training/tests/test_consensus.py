@@ -56,3 +56,14 @@ def test_repeat_trips_by_one_driver_get_diminishing_weight():
     st = res.stats[("1-2", 1, 28, "NORMAL")]
     assert st.weight < 4 * 0.9
     assert st.drivers == 1
+
+
+def test_db_url_cleanup():
+    import nightly
+    u = "postgresql://postgres.abc:pw@aws-0-ap-southeast-1.pooler.supabase.com:5432/postgres"
+    assert nightly.clean_db_url(f'"{u}"') == u
+    assert nightly.clean_db_url(f"psql {u}") == u
+    assert nightly.clean_db_url(f"DATABASE_URL={u}") == u
+    assert nightly.describe_problem("https://abc.supabase.co").startswith("SUPABASE_DB_URL looks like")
+    assert "YOUR-PASSWORD" in nightly.describe_problem("postgresql://x:[YOUR-PASSWORD]@h/db")
+    assert nightly.describe_problem(u) == ""
