@@ -104,6 +104,11 @@ fun SettingsScreen(vm: MainViewModel, onBack: () -> Unit) {
             var tiles by remember { mutableStateOf(s.server.tileStyleUrl) }
             var sbUrl by remember { mutableStateOf(if (s.server.supabaseUrl == app.caro.BuildConfig.SUPABASE_URL) "" else s.server.supabaseUrl) }
             var sbKey by remember { mutableStateOf("") }
+            Text("Put your own server first (e.g. your PC). You can list several, separated by commas. " +
+                "If they don't answer, CARO switches to the free public servers by itself and goes back to yours when it's online again.",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("Routing now using: ${vm.c.osrm.failover.current ?: "not used yet"}\nSearch now using: ${vm.c.photon.failover.current ?: "not used yet"}",
+                style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(vertical = 6.dp))
             Field("Routing server (OSRM)", osrm) { osrm = it }
             Field("Place search (Photon)", photon) { photon = it }
             Field("Weather (Open-Meteo)", weather) { weather = it }

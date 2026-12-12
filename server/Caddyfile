@@ -1,0 +1,12 @@
+:8080 {
+	handle_path /osrm/* {
+		reverse_proxy osrm:5000
+	}
+	handle_path /photon/* {
+		reverse_proxy photon:2322
+	}
+	handle /health {
+		respond "CARO server OK" 200
+	}
+	respond "CARO server: use /osrm or /photon" 200
+}

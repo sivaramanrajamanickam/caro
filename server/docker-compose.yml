@@ -1,0 +1,31 @@
+# CARO self-hosted servers: OSRM (routing) + Photon (search) for Malaysia, Singapore and Brunei,
+# behind one small web proxy on port 8080:
+#   http://<this-pc>:8080/osrm    -> routing
+#   http://<this-pc>:8080/photon  -> place search
+# First run ./update.ps1 (Windows) or ./update.sh (Linux) once to download and build the map data.
+services:
+  osrm:
+    image: ghcr.io/project-osrm/osrm-backend:v6.0.0
+    command: osrm-routed --algorithm mld --max-table-size 200 --max-matching-size 120 /data/current/map.osrm
+    volumes: [ "./data/osrm:/data" ]
+    restart: unless-stopped
+
+  photon:
+    image: eclipse-temurin:21-jre
+    working_dir: /data/current
+    command: java -Xmx3g -jar /data/photon.jar serve -listen-ip 0.0.0.0 -data-dir /data/current
+    volumes: [ "./data/photon:/data" ]
+    restart: unless-stopped
+
+  proxy:
+    image: caddy:2
+    ports: [ "8080:8080" ]
+    volumes: [ "./Caddyfile:/etc/caddy/Caddyfile:ro" ]
+    depends_on: [ osrm, photon ]
+    restart: unless-stopped
+
+  # Only used by the update scripts (downloads + builds the Photon search index).
+  builder:
+    build: ./builder
+    volumes: [ "./data:/data" ]
+    profiles: [ "tools" ]

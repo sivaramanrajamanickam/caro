@@ -33,6 +33,8 @@ data class ServerConfig(
 
     companion object {
         const val DEFAULT_OSRM = "https://router.project-osrm.org"
+        /** Second free public OSRM (FOSSGIS / OpenStreetMap Germany), used only as a backup. */
+        const val BACKUP_OSRM = "https://routing.openstreetmap.de/routed-car"
         const val DEFAULT_PHOTON = "https://photon.komoot.io"
         const val DEFAULT_WEATHER = "https://api.open-meteo.com"
         const val DEFAULT_TILES = "https://tiles.openfreemap.org/styles/liberty"

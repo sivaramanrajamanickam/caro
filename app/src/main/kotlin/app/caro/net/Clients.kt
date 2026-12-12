@@ -40,7 +40,7 @@ class HttpException(val code: Int, message: String) : IOException(message)
 
 object Http {
     val client: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(10, TimeUnit.SECONDS)
+        .connectTimeout(6, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
         .retryOnConnectionFailure(true)
         .addInterceptor { chain -> chain.proceed(chain.request().newBuilder().header("User-Agent", "CARO/0.1 (Android navigation app)").build()) }
@@ -69,8 +69,43 @@ object Http {
     fun enc(s: String): String = URLEncoder.encode(s, "UTF-8")
 }
 
+/**
+ * Tries a list of servers in order (your own first, then free public backups). A server that fails
+ * rests for 2 minutes, then gets first chance again, so CARO returns to your own server when it is back.
+ */
+class Failover(private val servers: () -> List<String>, private val isFinal: (Throwable) -> Boolean = { false }) {
+    private val restUntil = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    @Volatile var current: String? = null
+        private set
+
+    suspend fun <T> call(block: suspend (base: String) -> T): T {
+        val now = System.currentTimeMillis()
+        val ordered = servers().map { it.trim().trimEnd('/') }.filter { it.startsWith("http") }.distinct()
+            .sortedBy { if ((restUntil[it] ?: 0L) > now) 1 else 0 }   // stable: keeps priority order
+        var last: Throwable = IOException("No server configured")
+        for (base in ordered) {
+            try {
+                val r = block(base); restUntil.remove(base); current = base; return r
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e
+            } catch (e: Throwable) {
+                if (isFinal(e)) { current = base; throw e }   // e.g. "no route exists": another server won't help
+                restUntil[base] = System.currentTimeMillis() + 120_000; last = e
+            }
+        }
+        throw last
+    }
+
+    companion object {
+        /** "a, b c" or one per line -> list, then the public backups appended. */
+        fun list(userValue: String, vararg backups: String): List<String> =
+            (userValue.split(',', ' ', '\n', ';').map { it.trim() }.filter { it.isNotEmpty() } + backups).distinct()
+    }
+}
+
 /** Routing + map matching on an OSRM-compatible server. Spaces requests ~1/s (public server fair use). */
 class OsrmClient(private val server: () -> ServerConfig) {
+    val failover = Failover({ Failover.list(server().osrmUrl, ServerConfig.DEFAULT_OSRM, ServerConfig.BACKUP_OSRM) },
+        isFinal = { e -> e is HttpException && e.code == 400 && listOf("NoRoute", "NoSegment", "NoMatch", "TooBig").any { it in (e.message ?: "") } })
     private val gate = Mutex()
     private var lastMs = 0L
 
@@ -81,13 +116,12 @@ class OsrmClient(private val server: () -> ServerConfig) {
     }
 
     suspend fun route(points: List<LatLng>, alternatives: Int, exclude: Set<String>): List<CandidateRoute> {
-        val url = OsrmUrls(server().osrmUrl).route(points, alternatives, exclude)
-        val body = paced { Http.get(url) }
+        val body = paced { failover.call { base -> Http.get(OsrmUrls(base).route(points, alternatives, exclude)) } }
         return withContext(Dispatchers.Default) { OsrmParser.parseRoutes(body, if (points.size > 2) "via" else "main") }
     }
 
     suspend fun table(points: List<LatLng>): Array<DoubleArray> {
-        val body = paced { Http.get(OsrmUrls(server().osrmUrl).table(points)) }
+        val body = paced { failover.call { base -> Http.get(OsrmUrls(base).table(points)) } }
         return OsrmParser.parseTable(body)
     }
 
@@ -99,9 +133,8 @@ class OsrmClient(private val server: () -> ServerConfig) {
         while (i < thinned.size - 1) {
             val chunk = thinned.subList(i, minOf(thinned.size, i + 90))
             if (chunk.size >= 2) {
-                val url = OsrmUrls(server().osrmUrl).match(chunk.map { it.position }, chunk.map { it.timeMs / 1000 },
-                    chunk.map { (it.accuracyM * 1.5).toInt().coerceIn(10, 50) })
-                val body = runCatching { paced { Http.get(url) } }.getOrNull()
+                val body = runCatching { paced { failover.call { base -> Http.get(OsrmUrls(base).match(chunk.map { it.position }, chunk.map { it.timeMs / 1000 },
+                    chunk.map { (it.accuracyM * 1.5).toInt().coerceIn(10, 50) })) } } }.getOrNull()
                 if (body != null) runCatching { OsrmParser.parseMatchings(body) }.getOrNull()?.let { out += it }
             }
             i += 89   // overlap by one fix so no segment is lost at a chunk boundary
@@ -126,15 +159,16 @@ data class PlaceResult(val name: String, val address: String, val position: LatL
 
 /** Place search on Photon (OpenStreetMap data), biased towards the current location. */
 class PhotonClient(private val server: () -> ServerConfig) {
+    val failover = Failover({ Failover.list(server().photonUrl, ServerConfig.DEFAULT_PHOTON) })
     suspend fun search(query: String, near: LatLng?): List<PlaceResult> {
         if (query.isBlank()) return emptyList()
-        val url = buildString {
-            append(server().photonUrl.trimEnd('/')).append("/api/?limit=10&lang=en&q=").append(Http.enc(query))
+        fun url(base: String) = buildString {
+            append(base).append("/api/?limit=10&lang=en&q=").append(Http.enc(query))
             if (near != null) append("&lat=${near.lat}&lon=${near.lon}&location_bias_scale=0.4")
             // Peninsular Malaysia + Singapore bounding box keeps results relevant.
             append("&bbox=99.5,1.1,104.7,6.8")
         }
-        return parse(Http.get(url), near)
+        return parse(failover.call { Http.get(url(it)) }, near)
     }
 
     /**
@@ -142,8 +176,7 @@ class PhotonClient(private val server: () -> ServerConfig) {
      * nearby objects and prefer a named place (shop, school, building, house number) within ~60 m.
      */
     suspend fun reverse(p: LatLng): PlaceResult? = runCatching {
-        val url = "${server().photonUrl.trimEnd('/')}/reverse?lat=${p.lat}&lon=${p.lon}&lang=en&limit=12&radius=0.3"
-        val all = parse(Http.get(url), p)
+        val all = parse(failover.call { Http.get("$it/reverse?lat=${p.lat}&lon=${p.lon}&lang=en&limit=12&radius=0.3") }, p)
         val place = all.filter { !it.isRoad && (it.distanceM ?: 999.0) <= 60.0 }.minByOrNull { it.distanceM ?: 999.0 }
         val road = all.firstOrNull { it.isRoad }
         when {
