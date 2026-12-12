@@ -4,9 +4,8 @@ CARO works without this kit. It uses free public servers by default. This kit le
 **your own routing (OSRM) and place search (Photon)** for Malaysia, Singapore and Brunei on a Windows PC
 (or a Linux / Oracle Cloud server).
 
-**How reliability works:** in the app, *Settings > Servers* lists your own server first. If it doesn't
-answer (PC off, internet down), CARO automatically switches to the free public servers:
-1. your server, 2. public OSRM, 3. FOSSGIS OSRM (OpenStreetMap Germany).
+**How reliability works:** CARO tries servers in this order and switches automatically when one doesn't answer:
+1. main server (free public OSRM / Photon by default), 2. **your PC (backup)**, 3. FOSSGIS OSRM (OpenStreetMap Germany).
 A server that fails rests for 2 minutes, then CARO tries it first again.
 
 ## What you need
@@ -25,8 +24,9 @@ A server that fails rests for 2 minutes, then CARO tries it first again.
 4. Double-click **`remote-access.bat`** (after installing Tailscale and signing in). It prints an address like
    `https://my-pc.tail1234.ts.net`.
 5. In CARO, go to **Settings > Servers**:
-   - Routing server: `https://my-pc.tail1234.ts.net/osrm`
-   - Place search: `https://my-pc.tail1234.ts.net/photon`
+   - Backup routing server: `https://my-pc.tail1234.ts.net/osrm`
+   - Backup place search: `https://my-pc.tail1234.ts.net/photon`
+   - Leave the main servers as they are.
    - Tap **Save servers**. Settings shows which server is in use.
    (At home on the same Wi-Fi only, you can use `http://<PC's IP>:8080/osrm` instead.)
 

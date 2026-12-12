@@ -98,24 +98,30 @@ fun SettingsScreen(vm: MainViewModel, onBack: () -> Unit) {
             Button(onClick = vm::exportCsv) { Text("Export segment data (CSV for Excel / Google Sheets)") }
 
             Section("Servers")
-            var osrm by remember { mutableStateOf(s.server.osrmUrl) }
-            var photon by remember { mutableStateOf(s.server.photonUrl) }
+            fun part(v: String, i: Int) = v.split(',').map { it.trim() }.filter { it.isNotEmpty() }.getOrElse(i) { "" }
+            fun join(a: String, b: String) = listOf(a.trim(), b.trim()).filter { it.isNotEmpty() }.joinToString(",")
+            var osrm by remember { mutableStateOf(part(s.server.osrmUrl, 0)) }
+            var osrmBackup by remember { mutableStateOf(part(s.server.osrmUrl, 1)) }
+            var photon by remember { mutableStateOf(part(s.server.photonUrl, 0)) }
+            var photonBackup by remember { mutableStateOf(part(s.server.photonUrl, 1)) }
             var weather by remember { mutableStateOf(s.server.weatherUrl) }
             var tiles by remember { mutableStateOf(s.server.tileStyleUrl) }
             var sbUrl by remember { mutableStateOf(if (s.server.supabaseUrl == app.caro.BuildConfig.SUPABASE_URL) "" else s.server.supabaseUrl) }
             var sbKey by remember { mutableStateOf("") }
-            Text("Put your own server first (e.g. your PC). You can list several, separated by commas. " +
-                "If they don't answer, CARO switches to the free public servers by itself and goes back to yours when it's online again.",
+            Text("CARO tries servers in this order: 1) main server (free public one by default), 2) your backup server, e.g. your PC, " +
+                "3) the free FOSSGIS server (OpenStreetMap Germany). A server that fails rests 2 minutes, then gets first chance again.",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Text("Routing now using: ${vm.c.osrm.failover.current ?: "not used yet"}\nSearch now using: ${vm.c.photon.failover.current ?: "not used yet"}",
                 style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(vertical = 6.dp))
-            Field("Routing server (OSRM)", osrm) { osrm = it }
-            Field("Place search (Photon)", photon) { photon = it }
+            Field("Main routing server (OSRM)", osrm) { osrm = it }
+            Field("Backup routing server, e.g. your PC (optional)", osrmBackup) { osrmBackup = it }
+            Field("Main place search (Photon)", photon) { photon = it }
+            Field("Backup place search, e.g. your PC (optional)", photonBackup) { photonBackup = it }
             Field("Weather (Open-Meteo)", weather) { weather = it }
             Field("Map style", tiles) { tiles = it }
             Field("Supabase URL (blank = from GitHub secret${if (app.caro.BuildConfig.SUPABASE_URL.isNotBlank()) ", set" else ", not set"})", sbUrl) { sbUrl = it }
             Field("Supabase anon key (blank = from GitHub secret)", sbKey) { sbKey = it }
-            Button(onClick = { vm.saveServer(osrm, photon, weather, tiles, sbUrl, sbKey) }, modifier = Modifier.padding(vertical = 8.dp)) { Text("Save servers") }
+            Button(onClick = { vm.saveServer(join(osrm, osrmBackup), join(photon, photonBackup), weather, tiles, sbUrl, sbKey) }, modifier = Modifier.padding(vertical = 8.dp)) { Text("Save servers") }
 
             Section("About")
             Text("CARO ${app.caro.BuildConfig.VERSION_NAME} · this phone compares ${vm.c.candidatesPerCheck} route candidates per check (${"%.1f".format(vm.c.totalRamMb / 1024.0)} GB RAM)",

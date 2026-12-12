@@ -7,6 +7,6 @@ echo.
 tailscale funnel status
 echo.
 echo Copy the https://....ts.net address above. In CARO, go to Settings - Servers and enter:
-echo   Routing server:  https://YOUR-PC.ts.net/osrm
-echo   Place search:    https://YOUR-PC.ts.net/photon
+echo   Backup routing server:  https://YOUR-PC.ts.net/osrm
+echo   Backup place search:    https://YOUR-PC.ts.net/photon
 pause
