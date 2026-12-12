@@ -160,7 +160,7 @@ def describe_problem(url: str) -> str:
     if url.startswith("https://"):
         return "SUPABASE_DB_URL looks like the project URL (https://...). It must be the Session pooler connection string starting with postgresql://"
     if not url.startswith(("postgresql://", "postgres://")):
-        return f"SUPABASE_DB_URL must start with postgresql:// (it starts with {url[:4]!r}...)."
+        return "SUPABASE_DB_URL must start with postgresql:// (the saved value starts with something else; it may be the password or a key on its own)."
     if "[YOUR-PASSWORD]" in url or "[YOUR_PASSWORD]" in url:
         return "SUPABASE_DB_URL still contains [YOUR-PASSWORD]: replace it with your database password."
     return ""
