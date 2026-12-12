@@ -1,0 +1,36 @@
+name: Nightly learning
+
+# Every night at 03:30 Malaysia time: cross-check drivers (layer 4), update road weights (layer 5),
+# evaluate prediction error, retrain LightGBM when there is enough data, delete expired rows.
+# Also run it by hand (Actions > Nightly learning > Run workflow) once to set up the database tables.
+on:
+  schedule:
+    - cron: "30 19 * * *"
+  workflow_dispatch:
+    inputs:
+      schema_only:
+        description: "Only create/update the database tables"
+        type: boolean
+        default: false
+
+concurrency:
+  group: nightly-learning
+  cancel-in-progress: false
+
+jobs:
+  learn:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r training/requirements.txt
+      - run: python -m pytest -q training/tests
+      - name: Run nightly job
+        env:
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+        run: |
+          cd training
+          if [ "${{ inputs.schema_only }}" = "true" ]; then python nightly.py --schema-only; else python nightly.py; fi

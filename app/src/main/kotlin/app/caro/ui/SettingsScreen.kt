@@ -1,0 +1,132 @@
+package app.caro.ui
+
+import android.app.DatePickerDialog
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import app.caro.core.time.WeekendRule
+import java.time.LocalDate
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SettingsScreen(vm: MainViewModel, onBack: () -> Unit) {
+    val s = vm.settings.collectAsState().value ?: return
+    val ctx = LocalContext.current
+    var confirmDelete by remember { mutableStateOf(false) }
+    Scaffold(topBar = { TopAppBar(title = { Text("Settings") }, navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } }) }) { pad ->
+        Column(Modifier.fillMaxSize().padding(pad).verticalScroll(rememberScrollState()).padding(horizontal = 18.dp)) {
+            Section("Voice & alerts")
+            Toggle("Spoken directions", s.voice, vm::setVoice)
+            Toggle("Warn about sharp bends", s.alertBends) { vm.setAlerts(it, s.alertTraffic, s.alertLanes) }
+            Toggle("Warn about slow traffic ahead", s.alertTraffic) { vm.setAlerts(s.alertBends, it, s.alertLanes) }
+            Toggle("Lane guidance (where the map has lane data)", s.alertLanes) { vm.setAlerts(s.alertBends, s.alertTraffic, it) }
+
+            Section("Privacy")
+            Text("CARO stores your GPS trips on this phone to learn road travel times. Raw GPS points are deleted 7 days after a trip is processed. " +
+                "If sharing is on, only per-road-segment summaries (road id, time slot, travel time) are uploaded with a random ID, never your GPS trail, name or phone number. " +
+                "Your data is never sold.", style = MaterialTheme.typography.bodySmall)
+            Toggle("Share anonymous road summaries", s.shareAnonymous, vm::setShare)
+            Text(if (s.server.syncConfigured) "Shared database: connected" else "Shared database: not set up yet (add the Supabase secrets in GitHub, or enter them below)",
+                style = MaterialTheme.typography.labelMedium, color = if (s.server.syncConfigured) Good else MaterialTheme.colorScheme.onSurfaceVariant)
+            OutlinedButton(onClick = { confirmDelete = true }, modifier = Modifier.padding(top = 6.dp)) { Text("Delete all my data on this phone", color = MaterialTheme.colorScheme.error) }
+
+            Section("Driving-style calibration")
+            Text("CARO learns how your pace compares with typical traffic on clear, straight roads, so your trips can be compared fairly with other drivers' trips. " +
+                "It never suggests driving faster. Current factor: ${"%.2f".format(s.calibration.ratio)} from ${s.calibration.samples} samples.", style = MaterialTheme.typography.bodySmall)
+            Toggle("Use personal calibration", s.calibration.enabled, vm::setCalibrationEnabled)
+            TextButton(onClick = vm::resetCalibration) { Text("Reset calibration") }
+
+            Section("Calendar")
+            Text("Weekend", style = MaterialTheme.typography.bodyMedium)
+            Row {
+                FilterChip(s.weekend == WeekendRule.SAT_SUN, { vm.setWeekend(WeekendRule.SAT_SUN) }, { Text("Sat–Sun") }, Modifier.padding(end = 8.dp))
+                FilterChip(s.weekend == WeekendRule.FRI_SAT, { vm.setWeekend(WeekendRule.FRI_SAT) }, { Text("Fri–Sat (Kedah, Kelantan, Terengganu)") })
+            }
+            Text("Public holidays: fixed national days are built in. Add moving ones (Hari Raya, CNY, Deepavali…) and state holidays here.", style = MaterialTheme.typography.bodySmall)
+            s.holidays.sorted().forEach { d ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(d.toString(), Modifier.weight(1f)); IconButton(onClick = { vm.removeHoliday(d) }) { Icon(Icons.Filled.Close, "Remove") }
+                }
+            }
+            TextButton(onClick = {
+                val t = LocalDate.now()
+                DatePickerDialog(ctx, { _, y, m, d -> vm.addHoliday(LocalDate.of(y, m + 1, d)) }, t.year, t.monthValue - 1, t.dayOfMonth).show()
+            }) { Text("Add holiday date") }
+
+            Section("Data")
+            Button(onClick = vm::exportCsv) { Text("Export segment data (CSV for Excel / Google Sheets)") }
+
+            Section("Servers")
+            var osrm by remember { mutableStateOf(s.server.osrmUrl) }
+            var photon by remember { mutableStateOf(s.server.photonUrl) }
+            var weather by remember { mutableStateOf(s.server.weatherUrl) }
+            var tiles by remember { mutableStateOf(s.server.tileStyleUrl) }
+            var sbUrl by remember { mutableStateOf(if (s.server.supabaseUrl == app.caro.BuildConfig.SUPABASE_URL) "" else s.server.supabaseUrl) }
+            var sbKey by remember { mutableStateOf("") }
+            Field("Routing server (OSRM)", osrm) { osrm = it }
+            Field("Place search (Photon)", photon) { photon = it }
+            Field("Weather (Open-Meteo)", weather) { weather = it }
+            Field("Map style", tiles) { tiles = it }
+            Field("Supabase URL (blank = from GitHub secret${if (app.caro.BuildConfig.SUPABASE_URL.isNotBlank()) ", set" else ", not set"})", sbUrl) { sbUrl = it }
+            Field("Supabase anon key (blank = from GitHub secret)", sbKey) { sbKey = it }
+            Button(onClick = { vm.saveServer(osrm, photon, weather, tiles, sbUrl, sbKey) }, modifier = Modifier.padding(vertical = 8.dp)) { Text("Save servers") }
+
+            Section("About")
+            Text("CARO ${app.caro.BuildConfig.VERSION_NAME} · this phone compares ${vm.c.candidatesPerCheck} route candidates per check (${"%.1f".format(vm.c.totalRamMb / 1024.0)} GB RAM)",
+                style = MaterialTheme.typography.bodySmall)
+            Text("Map data © OpenStreetMap contributors. Tiles: OpenFreeMap. Routing: OSRM. Search: Photon by Komoot. Weather: Open-Meteo.",
+                style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(bottom = 40.dp))
+        }
+    }
+    if (confirmDelete) AlertDialog(onDismissRequest = { confirmDelete = false },
+        title = { Text("Delete everything?") },
+        text = { Text("This removes all trips, GPS history, learned road times, shortcuts and calibration from this phone, and gives you a new anonymous ID. Saved places are kept.") },
+        confirmButton = { TextButton(onClick = { vm.deleteAllData(); confirmDelete = false }) { Text("Delete", color = MaterialTheme.colorScheme.error) } },
+        dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Cancel") } })
+}
+
+@Composable private fun Section(t: String) {
+    HorizontalDivider(Modifier.padding(top = 18.dp))
+    Text(t, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(vertical = 10.dp))
+}
+
+@Composable private fun Toggle(label: String, v: Boolean, f: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) { Text(label, Modifier.weight(1f)); Switch(v, f) }
+}
+
+@Composable private fun Field(label: String, v: String, f: (String) -> Unit) {
+    OutlinedTextField(v, f, label = { Text(label) }, singleLine = true, modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp))
+}

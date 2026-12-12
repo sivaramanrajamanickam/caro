@@ -1,0 +1,215 @@
+package app.caro.ui
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CallSplit
+import androidx.compose.material.icons.filled.Flag
+import androidx.compose.material.icons.filled.ForkLeft
+import androidx.compose.material.icons.filled.ForkRight
+import androidx.compose.material.icons.filled.Merge
+import androidx.compose.material.icons.filled.MyLocation
+import androidx.compose.material.icons.filled.RampLeft
+import androidx.compose.material.icons.filled.RampRight
+import androidx.compose.material.icons.filled.RoundaboutLeft
+import androidx.compose.material.icons.filled.Straight
+import androidx.compose.material.icons.filled.TurnLeft
+import androidx.compose.material.icons.filled.TurnRight
+import androidx.compose.material.icons.filled.TurnSharpLeft
+import androidx.compose.material.icons.filled.TurnSharpRight
+import androidx.compose.material.icons.filled.TurnSlightLeft
+import androidx.compose.material.icons.filled.TurnSlightRight
+import androidx.compose.material.icons.filled.UTurnRight
+import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material.icons.filled.Traffic
+import androidx.compose.material.icons.filled.FiberManualRecord
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SmallFloatingActionButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import app.caro.core.model.Lane
+import app.caro.core.model.Maneuver
+import app.caro.core.model.ManeuverType
+import app.caro.core.nav.AlertKind
+import app.caro.core.nav.Instructions
+import app.caro.engine.DriveMode
+import app.caro.engine.DriveUi
+
+fun maneuverIcon(m: Maneuver?): ImageVector {
+    if (m == null) return Icons.Filled.Straight
+    val mod = m.modifier ?: "straight"
+    return when (m.type) {
+        ManeuverType.ARRIVE -> Icons.Filled.Flag
+        ManeuverType.ROUNDABOUT, ManeuverType.ROTARY, ManeuverType.ROUNDABOUT_TURN -> Icons.Filled.RoundaboutLeft
+        ManeuverType.FORK -> if ("left" in mod) Icons.Filled.ForkLeft else Icons.Filled.ForkRight
+        ManeuverType.OFF_RAMP, ManeuverType.ON_RAMP -> if ("left" in mod) Icons.Filled.RampLeft else Icons.Filled.RampRight
+        ManeuverType.MERGE -> Icons.Filled.Merge
+        else -> laneIcon(mod)
+    }
+}
+
+private fun laneIcon(ind: String): ImageVector = when (ind) {
+    "left" -> Icons.Filled.TurnLeft
+    "right" -> Icons.Filled.TurnRight
+    "slight left" -> Icons.Filled.TurnSlightLeft
+    "slight right" -> Icons.Filled.TurnSlightRight
+    "sharp left" -> Icons.Filled.TurnSharpLeft
+    "sharp right" -> Icons.Filled.TurnSharpRight
+    "uturn" -> Icons.Filled.UTurnRight
+    else -> Icons.Filled.Straight
+}
+
+@Composable
+private fun LaneRow(lanes: List<Lane>) {
+    Row(Modifier.padding(top = 8.dp).clip(RoundedCornerShape(10.dp)).background(Color(0x33000000)).padding(4.dp), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+        lanes.forEach { l ->
+            Box(Modifier.size(34.dp).clip(RoundedCornerShape(6.dp)).background(if (l.valid) Color.White else Color(0x22FFFFFF)), contentAlignment = Alignment.Center) {
+                Icon(laneIcon(l.indications.firstOrNull() ?: "straight"), null, tint = if (l.valid) BrandDark else Color(0x88FFFFFF), modifier = Modifier.size(24.dp))
+            }
+        }
+    }
+}
+
+@Composable
+fun NavOverlay(d: DriveUi, following: Boolean, onRecenter: () -> Unit, onEnd: () -> Unit, onAccept: () -> Unit, onDecline: () -> Unit) {
+    Box(Modifier.fillMaxSize()) {
+        Column(Modifier.statusBarsPadding().padding(10.dp).fillMaxWidth()) {
+            if (d.mode == DriveMode.NAVIGATING) {
+                val nav = d.nav
+                Surface(color = BrandDark, shape = RoundedCornerShape(22.dp), shadowElevation = 8.dp, modifier = Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(16.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(maneuverIcon(nav?.nextManeuver), null, tint = Color.White, modifier = Modifier.size(56.dp))
+                            Spacer(Modifier.width(12.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(nav?.let { Instructions.distance(it.distanceToManeuverM) } ?: "Getting GPS…", color = Color.White,
+                                    style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+                                Text(nav?.nextManeuver?.let { Instructions.text(it) } ?: "Head towards the highlighted route", color = Color(0xFFDCE7FF),
+                                    style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                        val lanes = nav?.nextManeuver?.lanes.orEmpty()
+                        if (lanes.isNotEmpty() && (nav?.distanceToManeuverM ?: 9999.0) < 1500) LaneRow(lanes)
+                    }
+                }
+                nav?.thenManeuver?.takeIf { (nav.nextManeuver?.let { m -> it.distanceAlongM - m.distanceAlongM } ?: 9999.0) < 300 }?.let { then ->
+                    Surface(color = Brand, shape = RoundedCornerShape(bottomStart = 14.dp, bottomEnd = 14.dp), modifier = Modifier.padding(start = 14.dp)) {
+                        Row(Modifier.padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text("Then", color = Color.White, style = MaterialTheme.typography.labelLarge)
+                            Spacer(Modifier.width(6.dp)); Icon(maneuverIcon(then), null, tint = Color.White, modifier = Modifier.size(22.dp))
+                        }
+                    }
+                }
+            } else {
+                Surface(color = Color(0xFF8E24AA), shape = RoundedCornerShape(22.dp), shadowElevation = 8.dp, modifier = Modifier.fillMaxWidth()) {
+                    Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Filled.FiberManualRecord, null, tint = Color(0xFFFF5252))
+                        Spacer(Modifier.width(10.dp))
+                        Column {
+                            Text("Recording drive", color = Color.White, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                            Text("Navigate with any app. CARO learns each road's real travel time.", color = Color(0xFFF3E5F5), style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                }
+            }
+            // Pre-alerts: lane changes, sharp bends, slow traffic, re-routes.
+            AnimatedVisibility(d.banner != null && d.banner.kind in setOf(AlertKind.LANE, AlertKind.BEND, AlertKind.TRAFFIC, AlertKind.REROUTE),
+                enter = slideInVertically(), exit = slideOutVertically()) {
+                val b = d.banner!!
+                val (bg, icon) = when (b.kind) {
+                    AlertKind.BEND -> Color(0xFFF28705) to Icons.Filled.Warning
+                    AlertKind.TRAFFIC -> Color(0xFFE5462E) to Icons.Filled.Traffic
+                    AlertKind.LANE -> Color(0xFF00897B) to Icons.Filled.CallSplit
+                    else -> Color(0xFF37474F) to Icons.Filled.CallSplit
+                }
+                Surface(color = bg, shape = RoundedCornerShape(16.dp), shadowElevation = 6.dp, modifier = Modifier.padding(top = 8.dp).fillMaxWidth()) {
+                    Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(icon, null, tint = Color.White); Spacer(Modifier.width(10.dp))
+                        Text(b.text, color = Color.White, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                    }
+                }
+            }
+            d.suggestion?.let { s ->
+                Card(Modifier.padding(top = 8.dp).fillMaxWidth(), shape = RoundedCornerShape(18.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    elevation = CardDefaults.cardElevation(8.dp)) {
+                    Column(Modifier.padding(14.dp)) {
+                        Text("Faster route available", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = Good)
+                        Text(s.reason, style = MaterialTheme.typography.bodyMedium)
+                        Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Button(onClick = onAccept, colors = ButtonDefaults.buttonColors(containerColor = Good)) { Text("Switch") }
+                            FilledTonalButton(onClick = onDecline) { Text("Keep current") }
+                        }
+                    }
+                }
+            }
+        }
+
+        Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth()) {
+            if (!following) SmallFloatingActionButton(onClick = onRecenter, modifier = Modifier.align(Alignment.End).padding(14.dp)) { Icon(Icons.Filled.MyLocation, "Re-centre") }
+            Surface(shape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp), shadowElevation = 12.dp) {
+                Column(Modifier.navigationBarsPadding().padding(horizontal = 18.dp, vertical = 12.dp)) {
+                    if (d.rechecking) LinearProgressIndicator(Modifier.fillMaxWidth().height(3.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            if (d.mode == DriveMode.NAVIGATING) {
+                                val nav = d.nav
+                                val remaining = nav?.remainingS ?: d.route?.predictedS ?: 0.0
+                                Text(mins(remaining), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, color = Good)
+                                Text("${clock(System.currentTimeMillis() + (remaining * 1000).toLong())} · ${"%.1f".format((nav?.remainingM ?: d.route?.route?.distanceM ?: 0.0) / 1000)} km" +
+                                    (if (d.stopsLeft > 0) " · ${d.stopsLeft} more stop${if (d.stopsLeft > 1) "s" else ""}" else ""),
+                                    style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(nav?.currentRoad?.ifBlank { null } ?: d.destinationName.orEmpty(), style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            } else {
+                                val mins = ((System.currentTimeMillis() - d.startedMs) / 60_000).toInt()
+                                Text("$mins min · ${"%.1f".format(d.recordedKm)} km", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                                Text("GPS accuracy ${d.lastFix?.accuracyM?.toInt() ?: "--"} m", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                        Box(Modifier.size(58.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceVariant), contentAlignment = Alignment.Center) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text("${((d.lastFix?.speedMps ?: 0.0) * 3.6).toInt()}", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                                Text("km/h", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                        Spacer(Modifier.width(10.dp))
+                        Button(onClick = onEnd, colors = ButtonDefaults.buttonColors(containerColor = Bad), shape = RoundedCornerShape(14.dp)) { Text(if (d.mode == DriveMode.RECORDING) "Stop" else "End") }
+                    }
+                    d.lastCheckSummary?.let { Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp)) }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,262 @@
+package app.caro.engine
+
+import android.content.Context
+import app.caro.core.geo.Geo
+import app.caro.core.geo.LatLng
+import app.caro.core.nav.Alert
+import app.caro.core.nav.AlertKind
+import app.caro.core.nav.AlertPlanner
+import app.caro.core.nav.Fix
+import app.caro.core.nav.NavState
+import app.caro.core.nav.RecheckScheduler
+import app.caro.core.nav.RouteTracker
+import app.caro.core.nav.StabilityPolicy
+import app.caro.core.nav.SwitchSuggestion
+import app.caro.core.route.CandidateGenerator
+import app.caro.core.score.RankedRoute
+import app.caro.core.score.RouteEvaluation
+import app.caro.core.score.RouteMode
+import app.caro.data.CandidateEntity
+import app.caro.data.CaroDb
+import app.caro.data.GpsFixEntity
+import app.caro.data.JourneyEntity
+import app.caro.data.SettingsRepo
+import app.caro.location.TrackingService
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import java.util.UUID
+
+enum class DriveMode { IDLE, NAVIGATING, RECORDING }
+
+data class DriveUi(
+    val mode: DriveMode = DriveMode.IDLE,
+    val route: RouteEvaluation? = null,
+    val destinationName: String? = null,
+    val nav: NavState? = null,
+    val lastFix: Fix? = null,
+    val banner: Alert? = null,
+    val suggestion: SwitchSuggestion? = null,
+    val rechecking: Boolean = false,
+    val lastCheckSummary: String? = null,   // "Checked 3 routes at 7:42: keeping this one"
+    val reroutes: Int = 0,
+    val recordedKm: Double = 0.0,
+    val startedMs: Long = 0,
+    val arrived: Boolean = false,
+    val stopsLeft: Int = 0,
+    val error: String? = null,
+)
+
+/**
+ * The live drive: follows GPS, raises pre-alerts, re-checks 3+ routes at each upcoming junction,
+ * recalculates immediately when the driver leaves the route, and records every fix for learning.
+ */
+class NavigationController(
+    private val ctx: Context,
+    private val db: CaroDb,
+    private val settings: SettingsRepo,
+    private val routing: RoutingRepository,
+    private val speaker: Speaker,
+) {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val _ui = MutableStateFlow(DriveUi())
+    val ui: StateFlow<DriveUi> = _ui.asStateFlow()
+
+    private var tracker: RouteTracker? = null
+    private var planner: AlertPlanner? = null
+    private var scheduler: RecheckScheduler? = null
+    private val stability = StabilityPolicy()
+    private var journeyId: String? = null
+    private var destination: LatLng? = null
+    private val buffer = ArrayList<GpsFixEntity>()
+    private var recheckJob: Job? = null
+    private var bannerJob: Job? = null
+    private var lastPos: LatLng? = null
+
+    data class Leg(val chosen: RankedRoute, val all: List<RankedRoute>, val destination: LatLng, val name: String)
+
+    private val pendingLegs = ArrayDeque<Leg>()
+    private var currentMode: RouteMode = RouteMode.FASTEST
+    private var currentWeather: String? = null
+
+    /** Starts guidance for one or more legs (multi-stop trips run leg by leg). */
+    fun startNavigation(legs: List<Leg>, mode: RouteMode, weather: String?) {
+        if (legs.isEmpty()) return
+        pendingLegs.clear(); pendingLegs.addAll(legs.drop(1))
+        currentMode = mode; currentWeather = weather
+        beginLeg(legs.first(), first = true)
+        TrackingService.start(ctx, recordOnly = false)
+    }
+
+    private fun beginLeg(leg: Leg, first: Boolean) {
+        val id = UUID.randomUUID().toString()
+        journeyId = id; destination = leg.destination
+        val e = leg.chosen.evaluation
+        activate(e)
+        scope.launch(Dispatchers.IO) {
+            db.journeys().upsert(JourneyEntity(id, System.currentTimeMillis(), null, e.route.geometry.first().lat, e.route.geometry.first().lon,
+                leg.destination.lat, leg.destination.lon, leg.name, currentMode.name, e.route.id, e.predictedS, e.p10S, e.p90S,
+                app.caro.core.geo.Geo.encodePolyline(e.route.geometry), weather = currentWeather))
+            db.journeys().insertCandidates(leg.all.map { r ->
+                CandidateEntity(id, r.evaluation.route.id, r.evaluation.route.source, r.rank, r.evaluation.predictedS, r.evaluation.p10S, r.evaluation.p90S,
+                    r.evaluation.route.distanceM, r.efficiencyScore, r.evaluation.confidence, r.evaluation.route.segments.joinToString(",") { it.id }, r === leg.chosen)
+            })
+        }
+        val prev = _ui.value
+        _ui.value = DriveUi(DriveMode.NAVIGATING, e, leg.name, startedMs = if (first) System.currentTimeMillis() else prev.startedMs,
+            recordedKm = if (first) 0.0 else prev.recordedKm, stopsLeft = pendingLegs.size)
+        val via = e.route.mainRoads(1).firstOrNull()?.let { "Via $it. " } ?: ""
+        speak(Alert("start$id", AlertKind.MANEUVER_FAR, (if (first) "Starting route. " else "Next stop: ${leg.name}. ") + via +
+            "About ${(e.predictedS / 60).toInt().coerceAtLeast(1)} minutes."))
+    }
+
+    /** Closes the current leg's journey record (for learning) without stopping GPS. */
+    private fun closeJourney() {
+        val id = journeyId ?: return
+        flush()
+        val reroutes = _ui.value.reroutes
+        journeyId = null
+        scope.launch(Dispatchers.IO) {
+            delay(300)
+            db.journeys().get(id)?.let { db.journeys().upsert(it.copy(endedMs = System.currentTimeMillis(), status = "ENDED", reroutes = reroutes)) }
+            LearnWorker.enqueue(ctx)
+        }
+    }
+
+    /** Record-only: CARO just learns while the driver uses any other navigation app (e.g. Waze). */
+    fun startRecording(origin: LatLng?, weather: String?) {
+        val id = UUID.randomUUID().toString()
+        journeyId = id; destination = null; tracker = null; planner = null; scheduler = null
+        scope.launch(Dispatchers.IO) {
+            db.journeys().upsert(JourneyEntity(id, System.currentTimeMillis(), null, origin?.lat ?: 0.0, origin?.lon ?: 0.0,
+                null, null, null, "RECORD_ONLY", null, null, null, null, null, weather = weather))
+        }
+        _ui.value = DriveUi(DriveMode.RECORDING, startedMs = System.currentTimeMillis())
+        TrackingService.start(ctx, recordOnly = true)
+    }
+
+    private fun activate(e: RouteEvaluation) {
+        tracker = RouteTracker(e.route, e); planner = AlertPlanner(e.route, e); scheduler = RecheckScheduler(e.route)
+    }
+
+    fun onFix(fix: Fix) {
+        val id = journeyId ?: return
+        buffer += GpsFixEntity(journeyId = id, timeMs = fix.timeMs, lat = fix.position.lat, lon = fix.position.lon,
+            accuracyM = fix.accuracyM.toFloat(), speedMps = fix.speedMps?.toFloat(), bearingDeg = fix.bearingDeg?.toFloat())
+        if (buffer.size >= 15) flush()
+        val km = lastPos?.let { Geo.distanceM(it, fix.position) / 1000 } ?: 0.0
+        if (fix.accuracyM < 40) lastPos = fix.position
+
+        val t = tracker
+        if (t == null) { _ui.update { it.copy(lastFix = fix, recordedKm = it.recordedKm + km) }; return }
+        val state = t.update(fix)
+        _ui.update { it.copy(nav = state, lastFix = fix, recordedKm = it.recordedKm + km) }
+
+        scope.launch {
+            val s = settings.current()
+            planner?.alerts(state)?.filter {
+                when (it.kind) { AlertKind.BEND -> s.alertBends; AlertKind.TRAFFIC -> s.alertTraffic; AlertKind.LANE -> s.alertLanes; else -> true }
+            }?.forEach { a -> speak(a, s.voice) }
+        }
+        if (state.arrived) {
+            val next = pendingLegs.removeFirstOrNull()
+            if (next != null) {
+                speak(Alert("stop${fix.timeMs}", AlertKind.MANEUVER_NOW, "You have reached ${_ui.value.destinationName ?: "your stop"}."), true)
+                closeJourney(); tracker = null
+                scope.launch { delay(3000); beginLeg(next, first = false) }
+            } else {
+                speak(Alert("arrived", AlertKind.MANEUVER_NOW, "You have arrived."), true); _ui.update { it.copy(arrived = true) }
+                tracker = null
+                scope.launch { delay(4000); finish() }
+            }
+            return
+        }
+        if (state.offRoute) recheck(fix, forced = true)
+        else if (scheduler?.shouldCheck(fix.timeMs, state) == true) recheck(fix, forced = false)
+    }
+
+    /**
+     * Re-plans from the driver's current position with 3+ candidates (as many as the phone allows).
+     * Off route: switch straight to the best. On route: suggest only if it clearly beats the current
+     * route (hysteresis in StabilityPolicy).
+     */
+    private fun recheck(fix: Fix, forced: Boolean) {
+        val dest = destination ?: return
+        if (recheckJob?.isActive == true) return
+        _ui.update { it.copy(rechecking = true) }
+        if (forced) speak(Alert("reroute${fix.timeMs / 10000}", AlertKind.REROUTE, "Off route. Finding the best way from here."))
+        recheckJob = scope.launch {
+            try {
+                val s = settings.current()
+                val plan = routing.plan(fix.position, dest, System.currentTimeMillis(), s.mode, s.prefs, driverHash(settings.ensureDriverId()), s.calibration.ratio)
+                val best = plan.ranked.firstOrNull() ?: return@launch
+                val now = java.time.LocalTime.now().withNano(0).withSecond(0)
+                if (forced) {
+                    activate(best.evaluation)
+                    _ui.update { it.copy(route = best.evaluation, reroutes = it.reroutes + 1, suggestion = null,
+                        lastCheckSummary = "Re-routed at $now: compared ${plan.ranked.size} routes") }
+                    speak(Alert("rerouted${fix.timeMs}", AlertKind.REROUTE, "New route${best.evaluation.route.mainRoads(1).firstOrNull()?.let { " via $it" } ?: ""}. " +
+                        "${(best.evaluation.predictedS / 60).toInt().coerceAtLeast(1)} minutes to go."))
+                } else {
+                    val current = _ui.value.nav?.remainingS ?: return@launch
+                    val currentRoute = tracker?.route ?: return@launch
+                    // Ignore candidates that are basically the route we're already on.
+                    val alt = plan.ranked.firstOrNull { CandidateGenerator.overlap(it.evaluation.route, currentRoute) < 0.85 }
+                    val div = alt?.let { scheduler?.divergenceAhead(it.evaluation.route, 0.0) }
+                    val sug = alt?.let { stability.consider(System.currentTimeMillis(), current, it.evaluation, div) }
+                    _ui.update { it.copy(suggestion = sug ?: it.suggestion,
+                        lastCheckSummary = "Checked ${plan.ranked.size} routes at $now: " + if (sug != null) "a faster one is available" else "current route is still best") }
+                    if (sug != null) speak(Alert("sug${fix.timeMs}", AlertKind.REROUTE, "Faster route found. ${sug.reason}."))
+                }
+            } catch (e: Exception) {
+                _ui.update { it.copy(lastCheckSummary = "Route check failed (${e.message?.take(40)}); keeping current route") }
+            } finally {
+                _ui.update { it.copy(rechecking = false) }
+            }
+        }
+    }
+
+    fun acceptSuggestion() {
+        val sug = _ui.value.suggestion ?: return
+        stability.accepted(System.currentTimeMillis())
+        activate(sug.alternative)
+        _ui.update { it.copy(route = sug.alternative, suggestion = null, reroutes = it.reroutes + 1) }
+        speak(Alert("acc${System.currentTimeMillis()}", AlertKind.REROUTE, "Switched to the faster route."))
+    }
+
+    fun declineSuggestion() {
+        stability.declined(System.currentTimeMillis())
+        _ui.update { it.copy(suggestion = null) }
+    }
+
+    private fun speak(a: Alert, voice: Boolean = true) {
+        if (voice && a.speak) speaker.say(a.text, a.urgent)
+        _ui.update { it.copy(banner = a) }
+        bannerJob?.cancel()
+        bannerJob = scope.launch { delay(if (a.urgent) 7000 else 5000); _ui.update { u -> if (u.banner?.id == a.id) u.copy(banner = null) else u } }
+    }
+
+    private fun flush() {
+        if (buffer.isEmpty()) return
+        val batch = ArrayList(buffer); buffer.clear()
+        scope.launch(Dispatchers.IO) { db.journeys().insertFixes(batch) }
+    }
+
+    fun stopFromNotification() { finish() }
+
+    fun finish() {
+        closeJourney()
+        pendingLegs.clear()
+        tracker = null; planner = null; scheduler = null; destination = null; lastPos = null
+        speaker.stop()
+        TrackingService.stop(ctx)
+        _ui.value = DriveUi()
+    }
+}

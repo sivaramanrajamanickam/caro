@@ -1,0 +1,13 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <!-- Three branching route lines meeting at a destination pin: CARO's comparison of routes. -->
+    <path android:strokeColor="#80FFFFFF" android:strokeWidth="5" android:strokeLineCap="round" android:fillColor="#00000000"
+        android:pathData="M34,76 C34,60 48,58 54,46" />
+    <path android:strokeColor="#80FFFFFF" android:strokeWidth="5" android:strokeLineCap="round" android:fillColor="#00000000"
+        android:pathData="M74,76 C74,60 60,58 54,46" />
+    <path android:strokeColor="#FFFFFFFF" android:strokeWidth="6" android:strokeLineCap="round" android:fillColor="#00000000"
+        android:pathData="M54,78 L54,46" />
+    <path android:fillColor="#FFFFC531"
+        android:pathData="M54,24 C46.8,24 41,29.8 41,37 C41,46.5 54,54 54,54 C54,54 67,46.5 67,37 C67,29.8 61.2,24 54,24 Z" />
+    <path android:fillColor="#FF0B3FA8" android:pathData="M54,32 m-5,0 a5,5 0 1,0 10,0 a5,5 0 1,0 -10,0" />
+</vector>

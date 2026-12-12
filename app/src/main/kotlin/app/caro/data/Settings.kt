@@ -1,0 +1,139 @@
+package app.caro.data
+
+import android.content.Context
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.doublePreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import app.caro.BuildConfig
+import app.caro.core.learn.DriverCalibration
+import app.caro.core.score.PersonalPrefs
+import app.caro.core.score.RouteMode
+import app.caro.core.time.WeekendRule
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import java.time.LocalDate
+import java.util.UUID
+
+private val Context.store by preferencesDataStore("caro_settings")
+
+data class ServerConfig(
+    val osrmUrl: String,
+    val photonUrl: String,
+    val weatherUrl: String,
+    val tileStyleUrl: String,
+    val supabaseUrl: String,
+    val supabaseKey: String,
+) {
+    val syncConfigured get() = supabaseUrl.isNotBlank() && supabaseKey.isNotBlank()
+
+    companion object {
+        const val DEFAULT_OSRM = "https://router.project-osrm.org"
+        const val DEFAULT_PHOTON = "https://photon.komoot.io"
+        const val DEFAULT_WEATHER = "https://api.open-meteo.com"
+        const val DEFAULT_TILES = "https://tiles.openfreemap.org/styles/liberty"
+    }
+}
+
+data class CaroSettings(
+    val consentGiven: Boolean,
+    val shareAnonymous: Boolean,
+    val driverId: String,
+    val calibration: DriverCalibration,
+    val weekend: WeekendRule,
+    val holidays: Set<LocalDate>,
+    val mode: RouteMode,
+    val prefs: PersonalPrefs,
+    val voice: Boolean,
+    val alertBends: Boolean,
+    val alertTraffic: Boolean,
+    val alertLanes: Boolean,
+    val server: ServerConfig,
+)
+
+class SettingsRepo(private val ctx: Context) {
+    private object K {
+        val consent = booleanPreferencesKey("consent")
+        val share = booleanPreferencesKey("share_anonymous")
+        val driver = stringPreferencesKey("driver_id")
+        val calLog = doublePreferencesKey("cal_log")
+        val calN = intPreferencesKey("cal_n")
+        val calOn = booleanPreferencesKey("cal_on")
+        val weekend = stringPreferencesKey("weekend")
+        val holidays = stringPreferencesKey("holidays")
+        val mode = stringPreferencesKey("mode")
+        val avoidTolls = booleanPreferencesKey("avoid_tolls")
+        val avoidMotorways = booleanPreferencesKey("avoid_motorways")
+        val reliability = doublePreferencesKey("reliability")
+        val fewerTurns = booleanPreferencesKey("fewer_turns")
+        val avoidMinor = booleanPreferencesKey("avoid_minor")
+        val voice = booleanPreferencesKey("voice")
+        val bends = booleanPreferencesKey("alert_bends")
+        val traffic = booleanPreferencesKey("alert_traffic")
+        val lanes = booleanPreferencesKey("alert_lanes")
+        val osrm = stringPreferencesKey("osrm_url")
+        val photon = stringPreferencesKey("photon_url")
+        val weather = stringPreferencesKey("weather_url")
+        val tiles = stringPreferencesKey("tiles_url")
+        val sbUrl = stringPreferencesKey("supabase_url")
+        val sbKey = stringPreferencesKey("supabase_key")
+    }
+
+    val flow: Flow<CaroSettings> = ctx.store.data.map(::read)
+
+    suspend fun current(): CaroSettings = flow.first()
+
+    private fun read(p: Preferences) = CaroSettings(
+        consentGiven = p[K.consent] ?: false,
+        shareAnonymous = p[K.share] ?: true,
+        driverId = p[K.driver] ?: "",
+        calibration = DriverCalibration(p[K.calLog] ?: 0.0, p[K.calN] ?: 0, p[K.calOn] ?: true),
+        weekend = runCatching { WeekendRule.valueOf(p[K.weekend] ?: "") }.getOrDefault(WeekendRule.SAT_SUN),
+        holidays = (p[K.holidays] ?: "").split(',').mapNotNull { runCatching { LocalDate.parse(it.trim()) }.getOrNull() }.toSet(),
+        mode = runCatching { RouteMode.valueOf(p[K.mode] ?: "") }.getOrDefault(RouteMode.FASTEST),
+        prefs = PersonalPrefs(p[K.avoidTolls] ?: false, p[K.avoidMotorways] ?: false, p[K.reliability] ?: 0.5, p[K.fewerTurns] ?: false, p[K.avoidMinor] ?: false),
+        voice = p[K.voice] ?: true,
+        alertBends = p[K.bends] ?: true,
+        alertTraffic = p[K.traffic] ?: true,
+        alertLanes = p[K.lanes] ?: true,
+        server = ServerConfig(
+            osrmUrl = p[K.osrm]?.takeIf { it.isNotBlank() } ?: ServerConfig.DEFAULT_OSRM,
+            photonUrl = p[K.photon]?.takeIf { it.isNotBlank() } ?: ServerConfig.DEFAULT_PHOTON,
+            weatherUrl = p[K.weather]?.takeIf { it.isNotBlank() } ?: ServerConfig.DEFAULT_WEATHER,
+            tileStyleUrl = p[K.tiles]?.takeIf { it.isNotBlank() } ?: ServerConfig.DEFAULT_TILES,
+            // Built from GitHub secrets; a value typed in Settings overrides it.
+            supabaseUrl = p[K.sbUrl]?.takeIf { it.isNotBlank() } ?: BuildConfig.SUPABASE_URL,
+            supabaseKey = p[K.sbKey]?.takeIf { it.isNotBlank() } ?: BuildConfig.SUPABASE_ANON_KEY,
+        ),
+    )
+
+    /** Pseudonymous install id: random, not linked to phone number, account or device id. */
+    suspend fun ensureDriverId(): String {
+        current().driverId.takeIf { it.isNotBlank() }?.let { return it }
+        val id = UUID.randomUUID().toString()
+        ctx.store.edit { it[K.driver] = id }
+        return id
+    }
+
+    suspend fun resetDriverId() = ctx.store.edit { it[K.driver] = UUID.randomUUID().toString() }
+    suspend fun setConsent(v: Boolean) = ctx.store.edit { it[K.consent] = v }
+    suspend fun setShare(v: Boolean) = ctx.store.edit { it[K.share] = v }
+    suspend fun setCalibration(c: DriverCalibration) = ctx.store.edit { it[K.calLog] = c.logRatio; it[K.calN] = c.samples; it[K.calOn] = c.enabled }
+    suspend fun setWeekend(w: WeekendRule) = ctx.store.edit { it[K.weekend] = w.name }
+    suspend fun setHolidays(d: Set<LocalDate>) = ctx.store.edit { it[K.holidays] = d.sorted().joinToString(",") }
+    suspend fun setMode(m: RouteMode) = ctx.store.edit { it[K.mode] = m.name }
+    suspend fun setPrefs(p: PersonalPrefs) = ctx.store.edit {
+        it[K.avoidTolls] = p.avoidTolls; it[K.avoidMotorways] = p.avoidMotorways; it[K.reliability] = p.reliabilityWeight
+        it[K.fewerTurns] = p.fewerTurns; it[K.avoidMinor] = p.avoidMinorRoads
+    }
+    suspend fun setVoice(v: Boolean) = ctx.store.edit { it[K.voice] = v }
+    suspend fun setAlerts(bends: Boolean, traffic: Boolean, lanes: Boolean) = ctx.store.edit { it[K.bends] = bends; it[K.traffic] = traffic; it[K.lanes] = lanes }
+    suspend fun setServer(osrm: String, photon: String, weather: String, tiles: String, sbUrl: String, sbKey: String) = ctx.store.edit {
+        it[K.osrm] = osrm.trim(); it[K.photon] = photon.trim(); it[K.weather] = weather.trim(); it[K.tiles] = tiles.trim()
+        it[K.sbUrl] = sbUrl.trim(); it[K.sbKey] = sbKey.trim()
+    }
+}

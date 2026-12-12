@@ -1,0 +1,227 @@
+package app.caro.ui
+
+import android.annotation.SuppressLint
+import android.graphics.Color
+import android.graphics.PointF
+import android.location.Location
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import app.caro.core.geo.LatLng
+import app.caro.core.nav.Fix
+import app.caro.core.predict.CongestionLevel
+import app.caro.core.score.RankedRoute
+import org.maplibre.android.camera.CameraPosition
+import org.maplibre.android.camera.CameraUpdateFactory
+import org.maplibre.android.geometry.LatLngBounds
+import org.maplibre.android.location.LocationComponentActivationOptions
+import org.maplibre.android.location.LocationComponentOptions
+import org.maplibre.android.location.OnCameraTrackingChangedListener
+import org.maplibre.android.location.modes.CameraMode
+import org.maplibre.android.location.modes.RenderMode
+import org.maplibre.android.maps.MapLibreMap
+import org.maplibre.android.maps.MapView
+import org.maplibre.android.maps.Style
+import org.maplibre.android.style.expressions.Expression
+import org.maplibre.android.style.layers.CircleLayer
+import org.maplibre.android.style.layers.LineLayer
+import org.maplibre.android.style.layers.Property
+import org.maplibre.android.style.layers.PropertyFactory
+import org.maplibre.android.style.sources.GeoJsonSource
+import org.maplibre.geojson.Feature
+import org.maplibre.geojson.FeatureCollection
+import org.maplibre.geojson.LineString
+import org.maplibre.geojson.Point
+import org.maplibre.android.geometry.LatLng as MLatLng
+
+fun congestionColor(c: CongestionLevel): String = when (c) {
+    CongestionLevel.FREE -> "#1E7BFF"
+    CongestionLevel.SLIGHT -> "#F2B705"
+    CongestionLevel.MODERATE -> "#F28705"
+    CongestionLevel.HEAVY -> "#E5462E"
+    CongestionLevel.SEVERE -> "#9C1C1C"
+    CongestionLevel.UNKNOWN -> "#1E7BFF"
+}
+
+/** Thin wrapper over MapLibre: route lines coloured by predicted traffic, a car puck, a destination pin. */
+class CaroMapController(private val map: MapLibreMap, private val style: Style, private val view: MapView) {
+    var onTrackingDismissed: () -> Unit = {}
+    private var following = false
+
+    init {
+        style.addSource(GeoJsonSource(SRC_ALT))
+        style.addSource(GeoJsonSource(SRC_SEL))
+        style.addSource(GeoJsonSource(SRC_DEST))
+        style.addSource(GeoJsonSource(SRC_TRAIL))
+        style.addLayer(LineLayer("alt-casing", SRC_ALT).withProperties(
+            PropertyFactory.lineColor("#7A8AA6"), PropertyFactory.lineWidth(9f), PropertyFactory.lineCap(Property.LINE_CAP_ROUND), PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND)))
+        style.addLayer(LineLayer(LAYER_ALT, SRC_ALT).withProperties(
+            PropertyFactory.lineColor("#B7C6E3"), PropertyFactory.lineWidth(6f), PropertyFactory.lineCap(Property.LINE_CAP_ROUND), PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND)))
+        style.addLayer(LineLayer("trail", SRC_TRAIL).withProperties(
+            PropertyFactory.lineColor("#8E44AD"), PropertyFactory.lineWidth(4f), PropertyFactory.lineDasharray(arrayOf(1.5f, 1.2f))))
+        style.addLayer(LineLayer("sel-casing", SRC_SEL).withProperties(
+            PropertyFactory.lineColor("#0B3FA8"), PropertyFactory.lineWidth(11f), PropertyFactory.lineCap(Property.LINE_CAP_ROUND), PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND)))
+        style.addLayer(LineLayer("sel-line", SRC_SEL).withProperties(
+            PropertyFactory.lineColor(Expression.get("c")), PropertyFactory.lineWidth(7f), PropertyFactory.lineCap(Property.LINE_CAP_ROUND), PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND)))
+        style.addLayer(CircleLayer("dest-halo", SRC_DEST).withProperties(PropertyFactory.circleRadius(14f), PropertyFactory.circleColor("#33E5462E")))
+        style.addLayer(CircleLayer("dest", SRC_DEST).withProperties(PropertyFactory.circleRadius(8f), PropertyFactory.circleColor("#E5462E"),
+            PropertyFactory.circleStrokeColor("#FFFFFF"), PropertyFactory.circleStrokeWidth(3f)))
+        map.uiSettings.isCompassEnabled = true
+        map.uiSettings.setCompassMargins(0, 380, 24, 0)
+        map.uiSettings.isAttributionEnabled = true
+        map.uiSettings.isLogoEnabled = false
+    }
+
+    @SuppressLint("MissingPermission")
+    fun enableCar() {
+        runCatching {
+            val lc = map.locationComponent
+            if (!lc.isLocationComponentActivated) {
+                lc.activateLocationComponent(LocationComponentActivationOptions.builder(view.context, style)
+                    .useDefaultLocationEngine(false)
+                    .locationComponentOptions(LocationComponentOptions.builder(view.context)
+                        .foregroundTintColor(Color.parseColor("#1565F0")).bearingTintColor(Color.parseColor("#1565F0"))
+                        .accuracyAlpha(0.15f).build())
+                    .build())
+                lc.addOnCameraTrackingChangedListener(object : OnCameraTrackingChangedListener {
+                    override fun onCameraTrackingDismissed() { following = false; onTrackingDismissed() }
+                    override fun onCameraTrackingChanged(currentMode: Int) {}
+                })
+            }
+            lc.isLocationComponentEnabled = true
+        }
+    }
+
+    /** Moves the car puck. During navigation the position is the GPS fix snapped onto the route. */
+    fun updateCar(position: LatLng, bearing: Double?, fix: Fix?) {
+        runCatching {
+            val l = Location("caro").apply {
+                latitude = position.lat; longitude = position.lon; time = fix?.timeMs ?: System.currentTimeMillis()
+                bearing?.let { this.bearing = it.toFloat() }
+                fix?.speedMps?.let { speed = it.toFloat() }
+                accuracy = (fix?.accuracyM ?: 10.0).toFloat()
+            }
+            map.locationComponent.forceLocationUpdate(l)
+        }
+    }
+
+    fun follow(navigating: Boolean) {
+        runCatching {
+            val lc = map.locationComponent
+            following = true
+            lc.cameraMode = if (navigating) CameraMode.TRACKING_GPS else CameraMode.TRACKING
+            lc.renderMode = if (navigating) RenderMode.GPS else RenderMode.COMPASS
+            if (navigating) { lc.zoomWhileTracking(17.0); lc.tiltWhileTracking(50.0) } else { lc.zoomWhileTracking(15.0); lc.tiltWhileTracking(0.0) }
+        }
+    }
+
+    fun stopFollowing() {
+        runCatching { map.locationComponent.cameraMode = CameraMode.NONE; map.locationComponent.renderMode = RenderMode.COMPASS }
+        following = false
+    }
+
+    fun showRoutes(routes: List<RankedRoute>, selected: Int) {
+        val alt = routes.mapIndexedNotNull { i, r ->
+            if (i == selected) null else Feature.fromGeometry(LineString.fromLngLats(r.evaluation.route.geometry.map { Point.fromLngLat(it.lon, it.lat) }))
+                .also { it.addNumberProperty("idx", i) }
+        }
+        style.getSourceAs<GeoJsonSource>(SRC_ALT)?.setGeoJson(FeatureCollection.fromFeatures(alt))
+        val sel = routes.getOrNull(selected)
+        style.getSourceAs<GeoJsonSource>(SRC_SEL)?.setGeoJson(FeatureCollection.fromFeatures(sel?.let { segmentFeatures(it) } ?: emptyList()))
+    }
+
+    fun showActive(route: app.caro.core.score.RouteEvaluation?) {
+        style.getSourceAs<GeoJsonSource>(SRC_ALT)?.setGeoJson(FeatureCollection.fromFeatures(emptyList()))
+        style.getSourceAs<GeoJsonSource>(SRC_SEL)?.setGeoJson(FeatureCollection.fromFeatures(route?.let { segmentFeatures(it) } ?: emptyList()))
+    }
+
+    private fun segmentFeatures(r: RankedRoute) = segmentFeatures(r.evaluation)
+
+    private fun segmentFeatures(e: app.caro.core.score.RouteEvaluation): List<Feature> {
+        val g = e.route.geometry
+        return e.segments.map { s ->
+            val pts = g.subList(s.segment.startIndex, (s.segment.endIndex + 1).coerceAtMost(g.size)).map { Point.fromLngLat(it.lon, it.lat) }
+            Feature.fromGeometry(LineString.fromLngLats(if (pts.size >= 2) pts else listOf(pts.first(), pts.first())))
+                .also { it.addStringProperty("c", congestionColor(s.prediction.congestion)) }
+        }
+    }
+
+    fun showTrail(points: List<LatLng>) {
+        style.getSourceAs<GeoJsonSource>(SRC_TRAIL)?.setGeoJson(
+            if (points.size < 2) FeatureCollection.fromFeatures(emptyList())
+            else FeatureCollection.fromFeature(Feature.fromGeometry(LineString.fromLngLats(points.map { Point.fromLngLat(it.lon, it.lat) }))))
+    }
+
+    fun showDestination(p: LatLng?) {
+        style.getSourceAs<GeoJsonSource>(SRC_DEST)?.setGeoJson(
+            if (p == null) FeatureCollection.fromFeatures(emptyList()) else FeatureCollection.fromFeature(Feature.fromGeometry(Point.fromLngLat(p.lon, p.lat))))
+    }
+
+    fun routeAt(screen: PointF): Int? =
+        map.queryRenderedFeatures(screen, LAYER_ALT).firstOrNull()?.getNumberProperty("idx")?.toInt()
+
+    fun fit(points: List<LatLng>, bottomPaddingPx: Int) {
+        if (points.size < 2) { points.firstOrNull()?.let { moveTo(it, 15.0) }; return }
+        stopFollowing()
+        val b = LatLngBounds.Builder().includes(points.map { MLatLng(it.lat, it.lon) }).build()
+        map.animateCamera(CameraUpdateFactory.newLatLngBounds(b, 80, 260, 80, bottomPaddingPx), 700)
+    }
+
+    fun moveTo(p: LatLng, zoom: Double) {
+        map.animateCamera(CameraUpdateFactory.newCameraPosition(CameraPosition.Builder().target(MLatLng(p.lat, p.lon)).zoom(zoom).tilt(0.0).build()), 600)
+    }
+
+    companion object {
+        private const val SRC_ALT = "caro-alt"; private const val SRC_SEL = "caro-sel"; private const val SRC_DEST = "caro-dest"; private const val SRC_TRAIL = "caro-trail"
+        const val LAYER_ALT = "alt-line"
+    }
+}
+
+@Composable
+fun CaroMap(
+    styleUrl: String,
+    modifier: Modifier = Modifier,
+    onReady: (CaroMapController) -> Unit,
+    onLongPress: (LatLng) -> Unit,
+    onTap: (CaroMapController, PointF) -> Unit,
+) {
+    val ctx = LocalContext.current
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val longPress = rememberUpdatedState(onLongPress)
+    val tap = rememberUpdatedState(onTap)
+    val view = remember {
+        MapView(ctx).also { mv ->
+            mv.onCreate(null)
+            mv.getMapAsync { map ->
+                map.setStyle(Style.Builder().fromUri(styleUrl)) { style ->
+                    val c = CaroMapController(map, style, mv)
+                    map.addOnMapLongClickListener { p -> longPress.value(LatLng(p.latitude, p.longitude)); true }
+                    map.addOnMapClickListener { p -> tap.value(c, map.projection.toScreenLocation(p)); false }
+                    map.moveCamera(CameraUpdateFactory.newCameraPosition(CameraPosition.Builder().target(MLatLng(3.139, 101.6869)).zoom(11.0).build()))
+                    onReady(c)
+                }
+            }
+        }
+    }
+    DisposableEffect(lifecycle) {
+        val obs = LifecycleEventObserver { _, e ->
+            when (e) {
+                Lifecycle.Event.ON_START -> view.onStart()
+                Lifecycle.Event.ON_RESUME -> view.onResume()
+                Lifecycle.Event.ON_PAUSE -> view.onPause()
+                Lifecycle.Event.ON_STOP -> view.onStop()
+                else -> {}
+            }
+        }
+        lifecycle.addObserver(obs)
+        onDispose { lifecycle.removeObserver(obs); view.onDestroy() }
+    }
+    AndroidView(factory = { view }, modifier = modifier)
+}

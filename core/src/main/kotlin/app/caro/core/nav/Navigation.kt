@@ -1,0 +1,216 @@
+package app.caro.core.nav
+
+import app.caro.core.geo.Geo
+import app.caro.core.geo.LatLng
+import app.caro.core.model.CandidateRoute
+import app.caro.core.model.Maneuver
+import app.caro.core.model.ManeuverType
+import app.caro.core.predict.CongestionLevel
+import app.caro.core.score.RouteEvaluation
+
+data class Fix(
+    val timeMs: Long,
+    val position: LatLng,
+    val accuracyM: Double,
+    val speedMps: Double?,
+    val bearingDeg: Double?,
+)
+
+data class NavState(
+    val snapped: LatLng,
+    val bearingDeg: Double,
+    val distanceAlongM: Double,
+    val remainingM: Double,
+    val remainingS: Double,
+    val nextManeuver: Maneuver?,
+    val distanceToManeuverM: Double,
+    val thenManeuver: Maneuver?,
+    val currentRoad: String,
+    val offRoute: Boolean,
+    val arrived: Boolean,
+    val speedKmh: Double,
+)
+
+/**
+ * Follows the driver along the active route: snaps GPS onto the route (searching forward from the
+ * last position so parallel roads can't steal the match), tracks progress, and detects leaving the route.
+ */
+class RouteTracker(val route: CandidateRoute, private val evaluation: RouteEvaluation?) {
+    private val line = route.line
+    private var lastIndex = 0
+    private var lastAlong = 0.0
+    private var offCount = 0
+    private var lastSpeed = 0.0
+
+    fun update(fix: Fix): NavState {
+        val window = 60  // vertices ahead to search: enough for a few hundred metres on urban roads
+        val snap = line.snap(fix.position, (lastIndex - 3).coerceAtLeast(0), (lastIndex + window).coerceAtMost(line.points.size - 1))
+            ?: line.snap(fix.position)!!
+        val headingOk = fix.bearingDeg == null || (fix.speedMps ?: 0.0) < 3 || Geo.angleDiff(fix.bearingDeg, snap.bearingDeg) < 75
+        val tolerance = 35.0 + fix.accuracyM.coerceAtMost(40.0)
+        val onRoute = snap.offsetM <= tolerance && headingOk
+        offCount = if (onRoute) 0 else offCount + 1
+        if (onRoute && snap.distanceAlongM >= lastAlong - 25) {
+            lastAlong = maxOf(lastAlong, snap.distanceAlongM)
+            lastIndex = snap.index
+        }
+        fix.speedMps?.let { lastSpeed = it }
+        val along = lastAlong
+        val idx = route.maneuvers.indexOfFirst { it.distanceAlongM > along + 5 }
+        val next = route.maneuvers.getOrNull(idx)
+        val then = if (idx >= 0) route.maneuvers.getOrNull(idx + 1) else null
+        val remainingM = (line.lengthM - along).coerceAtLeast(0.0)
+        val remainingS = evaluation?.let { ev ->
+            ev.segments.sumOf { s ->
+                when {
+                    s.segment.endDistanceM <= along -> 0.0
+                    s.segment.startDistanceM >= along -> s.prediction.meanS
+                    else -> s.prediction.meanS * (s.segment.endDistanceM - along) / s.segment.lengthM
+                }
+            }
+        } ?: (remainingM / 11.0)
+        val road = route.segments.lastOrNull { it.startDistanceM <= along }?.roadName.orEmpty()
+        return NavState(
+            snapped = if (onRoute) snap.point else fix.position,
+            bearingDeg = if (onRoute) snap.bearingDeg else (fix.bearingDeg ?: snap.bearingDeg),
+            distanceAlongM = along, remainingM = remainingM, remainingS = remainingS,
+            nextManeuver = next, distanceToManeuverM = next?.let { it.distanceAlongM - along } ?: remainingM,
+            thenManeuver = then, currentRoad = road,
+            offRoute = offCount >= 3,
+            arrived = remainingM < 30 || (next?.type == ManeuverType.ARRIVE && next.distanceAlongM - along < 25),
+            speedKmh = lastSpeed * 3.6,
+        )
+    }
+}
+
+enum class AlertKind { MANEUVER_FAR, MANEUVER_MID, MANEUVER_NOW, LANE, BEND, TRAFFIC, REROUTE }
+
+data class Alert(val id: String, val kind: AlertKind, val text: String, val speak: Boolean = true, val urgent: Boolean = false)
+
+/**
+ * Plans spoken + on-screen pre-alerts. Distances scale with speed so a driver at 100 km/h gets
+ * the same warning time as one at 40 km/h. Each alert fires once.
+ */
+class AlertPlanner(private val route: CandidateRoute, private val evaluation: RouteEvaluation?) {
+    private val fired = HashSet<String>()
+    private val bends = BendDetector.detect(route.line, route.maneuvers)
+
+    fun bendsAhead() = bends
+
+    fun alerts(state: NavState): List<Alert> {
+        val out = ArrayList<Alert>()
+        val v = (state.speedKmh / 3.6).coerceAtLeast(8.0)   // m/s, floor for slow city driving
+        val m = state.nextManeuver
+        if (m != null && m.type != ManeuverType.DEPART) {
+            val d = state.distanceToManeuverM
+            val far = maxOf(600.0, v * 35); val mid = maxOf(200.0, v * 14); val now = maxOf(40.0, v * 4.5)
+            val key = "${m.distanceAlongM.toInt()}"
+            val text = Instructions.text(m)
+            when {
+                d <= now -> fire(out, "now$key", AlertKind.MANEUVER_NOW, if (m.type == ManeuverType.ARRIVE) text else "$text now", urgent = true)
+                d <= mid -> {
+                    fire(out, "mid$key", AlertKind.MANEUVER_MID, "In ${Instructions.distance(d)}, ${text.replaceFirstChar { it.lowercase() }}")
+                    Instructions.laneAdvice(m.lanes)?.let { fire(out, "lane$key", AlertKind.LANE, "$it to ${text.replaceFirstChar { c -> c.lowercase() }}", urgent = true) }
+                }
+                d <= far && d > mid * 1.5 && m.type != ManeuverType.ARRIVE ->
+                    fire(out, "far$key", AlertKind.MANEUVER_FAR, "In ${Instructions.distance(d)}, ${text.replaceFirstChar { it.lowercase() }}")
+            }
+            // Lane changes need more time on fast roads: warn early as well.
+            if (d in mid..far) Instructions.laneAdvice(m.lanes)?.let { fire(out, "lanefar$key", AlertKind.LANE, "Lane change ahead: ${it.replaceFirstChar { c -> c.lowercase() }}") }
+        }
+        // Sharp bends that are not junction turns.
+        for (b in bends) {
+            val d = b.distanceAlongM - state.distanceAlongM
+            if (d < 0 || d > maxOf(250.0, v * 10)) continue
+            val tooFast = state.speedKmh > b.advisoryKmh + 10
+            fire(out, "bend${b.distanceAlongM.toInt()}", AlertKind.BEND,
+                if (tooFast) "Sharp ${b.direction} bend ahead, slow down to about ${(b.advisoryKmh / 5).toInt() * 5} km/h" else "Sharp ${b.direction} bend ahead",
+                urgent = tooFast)
+        }
+        // Slow traffic ahead: predicted or live congestion on segments in the next ~2.5 km.
+        evaluation?.segments?.firstOrNull { s ->
+            val d = s.segment.startDistanceM - state.distanceAlongM
+            d in 150.0..2500.0 && s.prediction.congestion.ordinal in CongestionLevel.HEAVY.ordinal..CongestionLevel.SEVERE.ordinal
+        }?.let { s ->
+            val d = s.segment.startDistanceM - state.distanceAlongM
+            val what = if (s.prediction.congestionIsLive) "Slow traffic reported" else "Usually slow traffic"
+            fire(out, "traffic${s.segment.id}", AlertKind.TRAFFIC, "$what in ${Instructions.distance(d)}${s.segment.roadName.takeIf { it.isNotBlank() }?.let { " on $it" } ?: ""}, be ready to slow down")
+        }
+        return out
+    }
+
+    private fun fire(out: MutableList<Alert>, id: String, kind: AlertKind, text: String, urgent: Boolean = false) {
+        if (fired.add(id)) out += Alert(id, kind, text, speak = true, urgent = urgent)
+    }
+}
+
+data class SwitchSuggestion(val alternative: RouteEvaluation, val savingS: Double, val reason: String)
+
+/**
+ * Route stability (hysteresis): a new route is only suggested when it saves enough time, the
+ * saving holds over consecutive checks, and the driver can still physically take it.
+ */
+class StabilityPolicy(
+    val minSavingS: Double = 120.0,
+    val minSavingFraction: Double = 0.08,
+    val confirmationsNeeded: Int = 2,
+    val cooldownMs: Long = 90_000,
+) {
+    private var pendingId: String? = null
+    private var confirmations = 0
+    private var lastSwitchMs = Long.MIN_VALUE / 2
+
+    fun consider(nowMs: Long, currentRemainingS: Double, best: RouteEvaluation?, divergenceAheadM: Double?): SwitchSuggestion? {
+        if (best == null || nowMs - lastSwitchMs < cooldownMs) return null
+        val saving = currentRemainingS - best.predictedS
+        val needed = maxOf(minSavingS, currentRemainingS * minSavingFraction)
+        // A switch the driver has no time to act on is worse than none.
+        if (saving < needed || (divergenceAheadM != null && divergenceAheadM < 150)) { pendingId = null; confirmations = 0; return null }
+        val id = best.route.edgeKeys.hashCode().toString()
+        if (id == pendingId) confirmations++ else { pendingId = id; confirmations = 1 }
+        if (confirmations < confirmationsNeeded) return null
+        lastSwitchMs = nowMs; pendingId = null; confirmations = 0   // one suggestion, then a quiet period
+        val road = best.route.mainRoads(1).firstOrNull()
+        val why = buildString {
+            append("Saves about ${(saving / 60).toInt().coerceAtLeast(1)} min")
+            if (road != null) append(" via $road")
+            val slow = best.segments.firstOrNull()?.prediction
+            if (slow != null && best.confidence < 0.3) append(" (estimate, little data on this road)")
+        }
+        return SwitchSuggestion(best, saving, why)
+    }
+
+    fun accepted(nowMs: Long) { lastSwitchMs = nowMs; pendingId = null; confirmations = 0 }
+    fun declined(nowMs: Long) { lastSwitchMs = nowMs; pendingId = null; confirmations = 0 }
+}
+
+/**
+ * Decides when to re-check routes while driving: as the driver approaches each junction where the
+ * route could fork (so a better option can still be taken), plus a periodic check on long roads,
+ * and immediately when the driver leaves the route.
+ */
+class RecheckScheduler(private val route: CandidateRoute, val minIntervalMs: Long = 45_000, val periodicMs: Long = 180_000) {
+    private var lastMs = 0L
+    private val checkedJunctions = HashSet<Int>()
+
+    fun shouldCheck(nowMs: Long, state: NavState): Boolean {
+        if (state.offRoute) return (nowMs - lastMs > 8_000).also { if (it) lastMs = nowMs }
+        if (nowMs - lastMs < minIntervalMs) return false
+        val v = (state.speedKmh / 3.6).coerceAtLeast(8.0)
+        val lookAhead = (v * 60).coerceIn(400.0, 2000.0)
+        val upcoming = route.junctionDistancesM.firstOrNull { it - state.distanceAlongM in 200.0..lookAhead && it.toInt() !in checkedJunctions }
+        val due = upcoming != null || nowMs - lastMs > periodicMs
+        if (due) { lastMs = nowMs; upcoming?.let { checkedJunctions += it.toInt() } }
+        return due
+    }
+
+    /** Distance ahead where [alt] leaves the current route (both start from the driver's position). */
+    fun divergenceAhead(alt: CandidateRoute, alongM: Double): Double? {
+        val keys = route.edgeKeys
+        for (i in 1 until alt.nodes.size) {
+            val k = alt.nodes[i - 1] * 31 + alt.nodes[i]
+            if (alt.nodes[i - 1] != alt.nodes[i] && k !in keys) return alt.line.cumulative.getOrElse(i - 1) { 0.0 }
+        }
+        return null
+    }
+}

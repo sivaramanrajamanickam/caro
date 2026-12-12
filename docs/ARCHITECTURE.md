@@ -1,0 +1,164 @@
+# CARO architecture
+
+## 1. System overview
+
+```
+ Phone (Android)                                         Free hosted services
+ ┌───────────────────────────────────────────┐          ┌──────────────────────────────┐
+ │ UI (Compose)  ─ search, routes, nav, trips │  HTTPS   │ OSRM: routes, /match, /table │
+ │ NavigationController ─ live drive          │ ───────► │ Photon: place search          │
+ │ RoutingRepository   ─ candidates + scoring │          │ Open-Meteo: weather           │
+ │ LearningRepository  ─ layers 2-3 per trip  │          │ OpenFreeMap: map tiles        │
+ │ Room: GPS (L1), traversals, stats, places  │          └──────────────────────────────┘
+ └──────────────┬────────────────────────────┘
+                │ anon key (insert summaries, read weights, live summary)
+                ▼
+ Supabase (PostgreSQL + PostGIS)                GitHub Actions (nightly, 03:30 MYT)
+ segment_observations (inbox, 90 days) ───────► layer 4 corroboration, layer 5 consensus,
+ segment_weights (permanent consensus) ◄─────── evaluation, LightGBM, cleanup
+```
+
+The phone never trains the shared model. It does per-trip maths (clean GPS, map-match, per-segment times,
+personal calibration) and uploads only per-segment summaries. Shared intelligence is computed once, centrally,
+so every phone sees the same road knowledge.
+
+## 2. Modules
+
+| Module | Contents |
+|---|---|
+| `core/geo` | distances, bearings, polyline6, snapping (`MeasuredLine`) |
+| `core/osrm` | URL builder + parser: routes, matchings, tables → `CandidateRoute` with directional `RoadSegment`s |
+| `core/time` | 15-minute buckets, day keys (Mon..Sun, holiday), weekend rule (Sat-Sun / Fri-Sat), holidays |
+| `core/predict` | `BucketStat` (log-space weighted Welford + decay), `SegmentPredictor`, congestion classes and penalties |
+| `core/score` | time-dependent `RouteEvaluator`, `RouteRanker` (modes, efficiency score, reasons) |
+| `core/route` | `CandidateGenerator` (alternatives, via points, shortcuts, filters), `StopOrder` (multi-stop), `DeviceTier` |
+| `core/nav` | `RouteTracker`, `AlertPlanner` (turns, lanes, bends, traffic), `StabilityPolicy`, `RecheckScheduler`, `BendDetector` |
+| `core/learn` | five layers, `DriverCalibration`, `LearningPipeline`, `ShortcutDetector`, outcome stats |
+| `app/data` | Room entities/DAOs, DataStore settings |
+| `app/net` | OSRM, Photon, Open-Meteo, Supabase clients |
+| `app/engine` | routing/learning repositories, `NavigationController`, `TrackingService` (foreground GPS), TTS, WorkManager |
+| `app/ui` | Compose screens |
+
+Dependency injection is a small manual container (`CaroApp.kt`) rather than Hilt, to keep start-up light on low-RAM phones.
+
+## 3. Screens
+
+1. **Welcome / consent**: what's collected and why; location permission.
+2. **Home map**: car position, "Where to?" bar, favourite chips, Record drive, My location.
+3. **Search**: saved places (icon + label, Home/Work), recents, live results with distance, "choose on map", star to save.
+4. **Route sheet**: Leave now / pick time, Fastest / Balanced / My way, stops list (add, reorder, best order), route cards
+   (time, ETA, range, km, efficiency ring, confidence, traffic bar, reasons, per-road segment table), Start.
+5. **Navigation**: maneuver banner with lane arrows, "then" chip, pre-alert banners (lane, bend, traffic), faster-route card,
+   bottom bar (time left, ETA, km, speed, End), re-check status line.
+6. **Recording**: record-only overlay while using another navigation app.
+7. **Trips & learning**: predicted vs actual per trip, MAE / % error / within-range, segments learned, calibration.
+8. **Settings**: alerts, privacy (share toggle, delete all), calibration, calendar, CSV export, servers.
+
+## 4. Data model
+
+### Phone (Room)
+
+```mermaid
+erDiagram
+    journeys ||--o{ journey_candidates : "routes compared"
+    journeys ||--o{ gps_fixes : "Layer 1 raw"
+    journeys ||--o{ segment_traversals : "Layers 2-5 evidence"
+    segment_traversals }o--|| segment_stats : "updates (Layer 5)"
+    segment_meta ||--o{ segment_stats : describes
+    favorite_places
+    recent_places
+    shortcuts
+```
+
+### Server (Supabase)
+
+```mermaid
+erDiagram
+    road_segments ||--o{ segment_observations : "inbox (partitioned by month)"
+    road_segments ||--o{ segment_weights : "consensus per day x 15-min x condition"
+    segment_weights ||--o{ segment_weights_history : "versioned snapshots"
+    segment_weights ||--o{ segment_drivers : "independent drivers"
+    model_versions ||--o{ prediction_evaluations : evaluates
+    model_training_history
+    incident_reports
+```
+
+`segment_weights` has one row per segment × day key × 15-minute slot × condition (`NORMAL`, `WET`, `EXCEPTIONAL`,
+`MODEL` = LightGBM weak prior). Rows are updated in place, so it never grows beyond the segment-slots actually driven.
+
+## 5. Routing algorithm
+
+1. **Candidates** (`CandidateGenerator`): OSRM's alternative-path search (contraction hierarchies, legal turns and
+   restrictions enforced by the router) → plus driver shortcuts for this origin/destination area → plus via-point routes on
+   both sides of the straight line until the wanted count is reached (3 on phones under 3 GB RAM, 4 under 6 GB, else 5).
+   Rejected: loops, U-turn at a via point, > 1.6× the quickest router time, > 80% overlap with a kept route.
+   Never padded: if only two real alternatives exist, two are shown.
+2. **Segments**: each route is cut at physical junctions (3+ ways) and every ~1 km on long roads. Id = `fromNode-toNode`
+   (directional OSM node ids), stable across routes.
+3. **Time-dependent prediction** (`RouteEvaluator`): walk the segments with a clock; each segment is predicted for the arrival
+   time at that segment. `SegmentPredictor` uses hierarchical shrinkage: road-type prior → same slot any day → same slot in
+   the day group → same slot on this weekday. Weather: the segment's own wet profile, else a global multiplier.
+   Live reports fade with how far ahead the segment is (`exp(-(minutes ahead + age)/20)`).
+4. **Cost**: `SegmentCost = predicted + congestion penalty + suitability penalty + uncertainty penalty`, route cost adds a
+   per-turn term (mode dependent). Fastest mode ranks by predicted time only.
+5. **Efficiency score** = 100 × (quickest free-flow time among the candidates) / (this route's predicted time).
+   The History screen tracks predicted vs actual so the score can be checked against reality.
+6. **While driving**: re-check 3+ candidates as each junction approaches (≥ 45 s apart) and every 3 min; immediately
+   when off route (3 consecutive off-route fixes). Suggest a switch only if it saves ≥ max(2 min, 8%) on two consecutive
+   checks, the turn-off is ≥ 150 m ahead, and no switch happened in the last 90 s (hysteresis).
+7. **Multi-stop**: OSRM `/table` matrix → exact Held-Karp up to 12 stops (nearest-neighbour + 2-opt above); each leg is
+   then planned with full candidate comparison at its own departure time (+5 min per stop).
+
+## 6. Five-layer evidence specification
+
+| Layer | Where | Input → output | Rules |
+|---|---|---|---|
+| L1 Raw | phone | GPS fix → `gps_fixes` | stored untouched; deleted 7 days after processing |
+| L2 Normalise | phone | fixes → `Traversal` | drop accuracy > 35 m, duplicates, jumps > 180 km/h; OSRM map matching; only complete segments (both ends driven, gaps ≤ 45 s); stopped time split out; driver pace removed from moving time |
+| L3 Temporal | phone + server | traversal → z-score vs same segment/direction/slot/day/weather | \|z\| < 2 consistent, < 4 unusual, else extreme |
+| L4 Corroborate | server (phone: same-driver only) | other drivers ± 30 min, neighbouring segments | the same driver never counts as independent |
+| L5 Consensus | phone + server | weighted update of `BucketStat` | weight = quality × plausibility × corroboration ÷ √(repeat trips); extreme + uncorroborated → `EXCEPTIONAL` (kept, never mixed into normal); `WET` separate; 120-day half-life |
+
+Congestion: relative delay = (observed − expected)/expected → free / slight / moderate / heavy / severe / unknown.
+Penalty grows with level × independent reports × persistence; one slow car barely moves it. Probable cause is
+recorded as recurring / weather / signals / unreported obstruction / unknown, never "accident" from speed alone.
+
+Driver calibration: robust, bounded (0.75-1.25), needs 5+ samples on clear straight roads (≥ 300 m, no stops, dry,
+good GPS). Used only to put observations on a shared scale and personalise ETAs; never to suggest faster driving.
+Can be disabled or reset.
+
+## 7. API contract (Supabase PostgREST, `/rest/v1`)
+
+All calls send `apikey` and `Authorization: Bearer <anon key>`.
+
+| Call | Purpose | Allowed for anon |
+|---|---|---|
+| `POST /segment_observations` (array, `Prefer: return=minimal`) | upload per-segment summaries | insert only; entry time within 14 days; checks on every field |
+| `GET /segment_weights?segment_id=in.(...)` | download consensus for route segments | read |
+| `POST /rpc/live_segments {segment_ids, exclude_driver}` | last-30-minute median ratio per segment from other drivers | aggregates only |
+| `GET /road_segments` | segment metadata | read |
+| `POST /incident_reports` | optional reports (expire after 24 h) | insert only |
+
+Observation row: `driver_hash` (32 hex, SHA-256 of a random install id), `journey_hash`, `segment_id`, `entry_at`,
+`day_key`, `bucket`, `condition`, `observed_s`, `normalised_s`, `stopped_s`, `base_s`, `length_m`, `quality`,
+`plausibility`, `z`, `road_name`, `model_version`. Schema versioning: numbered SQL files in `supabase/migrations`,
+applied idempotently by the nightly job.
+
+## 8. Privacy
+
+Consent screen before any GPS use; pseudonymous random id (resettable); raw GPS never uploaded; local raw GPS deleted
+after 7 days; sharing can be switched off; "delete all my data" in Settings; the admin key exists only as a GitHub
+secret. Android's file-based encryption protects the app database at rest (no extra SQLCipher layer, to keep the app
+light). Designed with Malaysia's PDPA principles in mind (notice/choice, purpose limitation, retention, security, access).
+
+## 9. Testing and benchmarks
+
+`core` tests cover segment ids, cold start, time-of-day learning, live fading, rain, progressive penalties, per-segment
+arrival times, ranking and reasons, history overturning road-type ranking, candidate filtering, loops/U-turns,
+tracking/off-route, alert sequencing, lanes, bends, hysteresis, the five layers, calibration bounds, independence,
+calendars, shortcuts and multi-stop optimality. `training/tests` cover the server consensus.
+The nightly job records MAE / median AE / MAPE against the consensus as it stood before each night (a temporal holdout)
+and flags drift. LightGBM is deployed only if it beats plain statistics on the most recent 20% of data.
+
+Still to do for a full benchmark: a recorded set of real Klang Valley trips replayed against shortest-distance,
+standard OSRM fastest, history-only and CARO adaptive routing.
