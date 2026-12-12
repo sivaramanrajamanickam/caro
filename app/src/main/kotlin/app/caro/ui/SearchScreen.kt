@@ -137,7 +137,7 @@ fun SearchScreen(
                                 }
                                 Spacer(Modifier.height(6.dp))
                                 Text("Add", style = MaterialTheme.typography.labelLarge)
-                                Text("search first", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text("tap ☆ Save", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
                     }
@@ -208,7 +208,13 @@ private fun ResultRow(icon: androidx.compose.ui.graphics.vector.ImageVector, tit
             if (subtitle.isNotBlank()) Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
         if (distanceM != null) Text(distanceLabel(distanceM), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        IconButton(onClick = onStar) { Icon(Icons.Outlined.StarOutline, "Save place") }
+        // Clearly labelled "Save" button so everyone can see they can keep this place.
+        Column(Modifier.padding(start = 6.dp).clip(RoundedCornerShape(12.dp)).clickable(onClick = onStar)
+            .background(Color(0xFFFFB300).copy(alpha = 0.14f)).padding(horizontal = 10.dp, vertical = 6.dp),
+            horizontalAlignment = Alignment.CenterHorizontally) {
+            Icon(Icons.Outlined.StarOutline, "Save place", tint = Color(0xFFFFB300), modifier = Modifier.size(22.dp))
+            Text("Save", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = Color(0xFFFFB300))
+        }
     }
 }
 

@@ -122,7 +122,7 @@ class OsrmClient(private val server: () -> ServerConfig) {
     }
 }
 
-data class PlaceResult(val name: String, val address: String, val position: LatLng, val kind: String, val distanceM: Double?)
+data class PlaceResult(val name: String, val address: String, val position: LatLng, val kind: String, val distanceM: Double?, val isRoad: Boolean = false)
 
 /** Place search on Photon (OpenStreetMap data), biased towards the current location. */
 class PhotonClient(private val server: () -> ServerConfig) {
@@ -137,10 +137,21 @@ class PhotonClient(private val server: () -> ServerConfig) {
         return parse(Http.get(url), near)
     }
 
-    suspend fun reverse(p: LatLng): PlaceResult? {
-        val url = "${server().photonUrl.trimEnd('/')}/reverse?lat=${p.lat}&lon=${p.lon}&lang=en&limit=1"
-        return runCatching { parse(Http.get(url), null).firstOrNull() }.getOrNull()
-    }
+    /**
+     * Name for a point on the map. The nearest OSM object is often just a road, so look at several
+     * nearby objects and prefer a named place (shop, school, building, house number) within ~60 m.
+     */
+    suspend fun reverse(p: LatLng): PlaceResult? = runCatching {
+        val url = "${server().photonUrl.trimEnd('/')}/reverse?lat=${p.lat}&lon=${p.lon}&lang=en&limit=12&radius=0.3"
+        val all = parse(Http.get(url), p)
+        val place = all.filter { !it.isRoad && (it.distanceM ?: 999.0) <= 60.0 }.minByOrNull { it.distanceM ?: 999.0 }
+        val road = all.firstOrNull { it.isRoad }
+        when {
+            place != null -> place
+            road != null -> road.copy(name = "Near ${road.name}")
+            else -> all.firstOrNull()
+        }
+    }.getOrNull()
 
     private fun parse(body: String, near: LatLng?): List<PlaceResult> {
         val feats = Http.json.parseToJsonElement(body).jsonObject["features"]?.jsonArray ?: return emptyList()
@@ -151,10 +162,14 @@ class PhotonClient(private val server: () -> ServerConfig) {
             fun s(k: String) = p[k]?.jsonPrimitive?.content
             val pos = LatLng(c[1].jsonPrimitive.doubleOrNull ?: return@mapNotNull null, c[0].jsonPrimitive.doubleOrNull ?: return@mapNotNull null)
             val name = s("name") ?: listOfNotNull(s("housenumber"), s("street")).joinToString(" ").ifBlank { null } ?: return@mapNotNull null
-            val addr = listOfNotNull(s("street")?.takeIf { it != name }, s("district"), s("city") ?: s("county"), s("state"))
-                .distinct().joinToString(", ")
+            // Full address: house no. + street, area (taman/kampung), district, postcode + town, state.
+            val street = listOfNotNull(s("housenumber"), s("street")).joinToString(" ").ifBlank { null }
+            val town = listOfNotNull(s("postcode"), s("city") ?: s("county")).joinToString(" ").ifBlank { null }
+            val addr = listOfNotNull(street?.takeIf { it != name }, s("locality"), s("district"), town, s("state"))
+                .filter { it.isNotBlank() && it != name }.distinct().joinToString(", ")
             val kind = s("osm_value") ?: s("type") ?: "place"
-            PlaceResult(name, addr, pos, kind, near?.let { app.caro.core.geo.Geo.distanceM(it, pos) })
+            val isRoad = s("osm_key") == "highway" || s("type") == "street"
+            PlaceResult(name, addr, pos, kind, near?.let { app.caro.core.geo.Geo.distanceM(it, pos) }, isRoad)
         }.distinctBy { "${it.name}|${"%.4f".format(it.position.lat)}|${"%.4f".format(it.position.lon)}" }
     }
 }
