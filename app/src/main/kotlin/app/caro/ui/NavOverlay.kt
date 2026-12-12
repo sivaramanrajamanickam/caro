@@ -104,7 +104,7 @@ private fun LaneRow(lanes: List<Lane>) {
 }
 
 @Composable
-fun NavOverlay(d: DriveUi, following: Boolean, onRecenter: () -> Unit, onEnd: () -> Unit, onAccept: () -> Unit, onDecline: () -> Unit) {
+fun NavOverlay(d: DriveUi, following: Boolean, viewMode: ViewMode, onToggleView: () -> Unit, onRecenter: () -> Unit, onEnd: () -> Unit, onAccept: () -> Unit, onDecline: () -> Unit) {
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.statusBarsPadding().padding(10.dp).fillMaxWidth()) {
             if (d.mode == DriveMode.NAVIGATING) {
@@ -178,7 +178,11 @@ fun NavOverlay(d: DriveUi, following: Boolean, onRecenter: () -> Unit, onEnd: ()
         }
 
         Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth()) {
-            if (!following) SmallFloatingActionButton(onClick = onRecenter, modifier = Modifier.align(Alignment.End).padding(14.dp)) { Icon(Icons.Filled.MyLocation, "Re-centre") }
+            Row(Modifier.align(Alignment.End).padding(14.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (!following) SmallFloatingActionButton(onClick = onRecenter) { Icon(Icons.Filled.MyLocation, "Re-centre") }
+                // Cycle the view: 3D driving view -> flat heading-up -> north-up.
+                SmallFloatingActionButton(onClick = onToggleView) { Text(viewMode.label, fontWeight = FontWeight.Bold, color = BrandDark) }
+            }
             Surface(shape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp), shadowElevation = 12.dp) {
                 Column(Modifier.navigationBarsPadding().padding(horizontal = 18.dp, vertical = 12.dp)) {
                     if (d.rechecking) LinearProgressIndicator(Modifier.fillMaxWidth().height(3.dp))

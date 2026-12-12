@@ -50,10 +50,20 @@ fun congestionColor(c: CongestionLevel): String = when (c) {
     CongestionLevel.UNKNOWN -> "#1E7BFF"
 }
 
+/** How the camera follows the car. */
+enum class ViewMode(val label: String) {
+    DRIVE_3D("3D"),        // tilted, facing the direction of travel, car low on screen: the "driving" view
+    HEADING_UP("2D"),      // flat, map turns with you
+    NORTH_UP("N");         // flat, north always up
+    fun next() = entries[(ordinal + 1) % entries.size]
+}
+
 /** Thin wrapper over MapLibre: route lines coloured by predicted traffic, a car puck, a destination pin. */
 class CaroMapController(private val map: MapLibreMap, private val style: Style, private val view: MapView) {
     var onTrackingDismissed: () -> Unit = {}
     private var following = false
+    private var viewMode = ViewMode.NORTH_UP
+    private var lastBearing = 0.0
 
     init {
         style.addSource(GeoJsonSource(SRC_ALT))
@@ -77,6 +87,14 @@ class CaroMapController(private val map: MapLibreMap, private val style: Style, 
         map.uiSettings.setCompassMargins(0, 380, 24, 0)
         map.uiSettings.isAttributionEnabled = true
         map.uiSettings.isLogoEnabled = false
+        // A finger drag on the map stops following (a "re-centre" button brings it back).
+        map.addOnMoveListener(object : MapLibreMap.OnMoveListener {
+            override fun onMoveBegin(detector: org.maplibre.android.gestures.MoveGestureDetector) {
+                if (following) { following = false; onTrackingDismissed() }
+            }
+            override fun onMove(detector: org.maplibre.android.gestures.MoveGestureDetector) {}
+            override fun onMoveEnd(detector: org.maplibre.android.gestures.MoveGestureDetector) {}
+        })
     }
 
     @SuppressLint("MissingPermission")
@@ -110,21 +128,32 @@ class CaroMapController(private val map: MapLibreMap, private val style: Style, 
             }
             map.locationComponent.forceLocationUpdate(l)
         }
+        // Only trust GPS heading when actually moving; otherwise keep the last one (no spinning at traffic lights).
+        if (bearing != null && (fix?.speedMps ?: 3.0) > 1.5) lastBearing = bearing
+        lastPosition = position
+        if (following) runCatching { moveCamera(position, lastBearing, 900) }
     }
 
-    fun follow(navigating: Boolean) {
-        runCatching {
-            val lc = map.locationComponent
-            following = true
-            lc.cameraMode = if (navigating) CameraMode.TRACKING_GPS else CameraMode.TRACKING
-            lc.renderMode = if (navigating) RenderMode.GPS else RenderMode.COMPASS
-            if (navigating) { lc.zoomWhileTracking(17.0); lc.tiltWhileTracking(50.0) } else { lc.zoomWhileTracking(15.0); lc.tiltWhileTracking(0.0) }
+    /** Starts following the car in the given view. CARO drives the camera itself (smooth, predictable on low-end phones). */
+    fun follow(mode: ViewMode) {
+        viewMode = mode; following = true
+        runCatching { map.locationComponent.cameraMode = CameraMode.NONE; map.locationComponent.renderMode = RenderMode.GPS }
+        lastPosition?.let { moveCamera(it, lastBearing, 800) }
+    }
+
+    fun stopFollowing() { following = false }
+
+    private var lastPosition: LatLng? = null
+
+    private fun moveCamera(p: LatLng, bearing: Double, durationMs: Int) {
+        val h = view.height.takeIf { it > 0 } ?: 1600
+        val b = CameraPosition.Builder().target(MLatLng(p.lat, p.lon))
+        when (viewMode) {
+            ViewMode.DRIVE_3D -> b.zoom(17.3).tilt(60.0).bearing(bearing).padding(0.0, h * 0.42, 0.0, 0.0)
+            ViewMode.HEADING_UP -> b.zoom(16.5).tilt(0.0).bearing(bearing).padding(0.0, h * 0.25, 0.0, 0.0)
+            ViewMode.NORTH_UP -> b.zoom(16.0).tilt(0.0).bearing(0.0).padding(0.0, 0.0, 0.0, 0.0)
         }
-    }
-
-    fun stopFollowing() {
-        runCatching { map.locationComponent.cameraMode = CameraMode.NONE; map.locationComponent.renderMode = RenderMode.COMPASS }
-        following = false
+        map.easeCamera(CameraUpdateFactory.newCameraPosition(b.build()), durationMs)
     }
 
     fun showRoutes(routes: List<RankedRoute>, selected: Int) {
@@ -171,11 +200,13 @@ class CaroMapController(private val map: MapLibreMap, private val style: Style, 
         if (points.size < 2) { points.firstOrNull()?.let { moveTo(it, 15.0) }; return }
         stopFollowing()
         val b = LatLngBounds.Builder().includes(points.map { MLatLng(it.lat, it.lon) }).build()
+        map.moveCamera(CameraUpdateFactory.newCameraPosition(CameraPosition.Builder(map.cameraPosition).tilt(0.0).bearing(0.0).padding(0.0, 0.0, 0.0, 0.0).build()))
         map.animateCamera(CameraUpdateFactory.newLatLngBounds(b, 80, 260, 80, bottomPaddingPx), 700)
     }
 
     fun moveTo(p: LatLng, zoom: Double) {
-        map.animateCamera(CameraUpdateFactory.newCameraPosition(CameraPosition.Builder().target(MLatLng(p.lat, p.lon)).zoom(zoom).tilt(0.0).build()), 600)
+        following = false
+        map.animateCamera(CameraUpdateFactory.newCameraPosition(CameraPosition.Builder().target(MLatLng(p.lat, p.lon)).zoom(zoom).tilt(0.0).bearing(0.0).padding(0.0, 0.0, 0.0, 0.0).build()), 600)
     }
 
     companion object {

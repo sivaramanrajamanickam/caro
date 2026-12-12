@@ -60,6 +60,8 @@ fun HomeScreen(vm: MainViewModel) {
     val favorites by vm.favorites.collectAsState()
     var map by remember { mutableStateOf<CaroMapController?>(null) }
     var following by remember { mutableStateOf(true) }
+    var viewMode by remember { mutableStateOf(ViewMode.DRIVE_3D) }     // used while driving
+    var browseView by remember { mutableStateOf<ViewMode?>(null) }     // null = free map while browsing
     var centredOnce by remember { mutableStateOf(false) }
     val styleUrl = settings?.server?.tileStyleUrl ?: app.caro.data.ServerConfig.DEFAULT_TILES
 
@@ -93,14 +95,16 @@ fun HomeScreen(vm: MainViewModel) {
         LaunchedEffect(map, drive.mode, drive.route) {
             val m = map ?: return@LaunchedEffect
             when (drive.mode) {
-                DriveMode.NAVIGATING -> { m.showActive(drive.route); m.showDestination(drive.route?.route?.geometry?.last()); m.follow(true); following = true }
-                DriveMode.RECORDING -> { m.showActive(null); m.showDestination(null); m.follow(false); following = true }
+                DriveMode.NAVIGATING -> { m.showActive(drive.route); m.showDestination(drive.route?.route?.geometry?.last()); m.follow(viewMode); following = true }
+                DriveMode.RECORDING -> { m.showActive(null); m.showDestination(null); m.follow(viewMode); following = true }
                 DriveMode.IDLE -> { m.showActive(null); m.showTrail(emptyList()) }
             }
         }
 
         if (drive.mode != DriveMode.IDLE) {
-            NavOverlay(drive, following, onRecenter = { map?.follow(drive.mode == DriveMode.NAVIGATING); following = true },
+            NavOverlay(drive, following, viewMode,
+                onToggleView = { viewMode = viewMode.next(); map?.follow(viewMode); following = true },
+                onRecenter = { map?.follow(viewMode); following = true },
                 onEnd = vm::endDrive, onAccept = { vm.c.navigation.acceptSuggestion() }, onDecline = { vm.c.navigation.declineSuggestion() })
             return@Box
         }
@@ -135,8 +139,18 @@ fun HomeScreen(vm: MainViewModel) {
                     ExtendedFloatingActionButton(onClick = vm::startRecording, icon = { Icon(Icons.Filled.FiberManualRecord, null, tint = Color(0xFFE53935)) },
                         text = { Text("Record drive") }, containerColor = MaterialTheme.colorScheme.surface)
                     Spacer(Modifier.weight(1f))
-                    FloatingActionButton(onClick = { loc?.let { map?.moveTo(it.position, 16.0) } }, containerColor = MaterialTheme.colorScheme.surface) {
-                        Icon(Icons.Filled.MyLocation, "My location", tint = MaterialTheme.colorScheme.primary)
+                    Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        // Preview the driving view without starting navigation: tap cycles 3D / 2D heading-up / north-up / free map.
+                        androidx.compose.material3.SmallFloatingActionButton(onClick = {
+                            browseView = when (browseView) { null -> ViewMode.DRIVE_3D; ViewMode.NORTH_UP -> null; else -> browseView!!.next() }
+                            val v = browseView
+                            if (v == null) { map?.stopFollowing(); loc?.let { map?.moveTo(it.position, 15.0) } } else { map?.follow(v); following = true }
+                        }, containerColor = MaterialTheme.colorScheme.surface) {
+                            Text(browseView?.label ?: "3D", fontWeight = FontWeight.Bold, color = if (browseView != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        FloatingActionButton(onClick = { loc?.let { map?.moveTo(it.position, 16.0) }; browseView = null }, containerColor = MaterialTheme.colorScheme.surface) {
+                            Icon(Icons.Filled.MyLocation, "My location", tint = MaterialTheme.colorScheme.primary)
+                        }
                     }
                 }
             } else {
