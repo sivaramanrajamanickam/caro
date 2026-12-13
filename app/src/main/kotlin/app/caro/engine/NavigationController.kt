@@ -210,7 +210,8 @@ class NavigationController(
                     // Ignore candidates that are basically the route we're already on.
                     val alt = plan.ranked.firstOrNull { CandidateGenerator.overlap(it.evaluation.route, currentRoute) < 0.85 }
                     val div = alt?.let { scheduler?.divergenceAhead(it.evaluation.route, 0.0) }
-                    val sug = alt?.let { stability.consider(System.currentTimeMillis(), current, it.evaluation, div) }
+                    val curSd = _ui.value.route?.let { r -> app.caro.core.score.Odds.sdOf(r.p10S, r.p90S) * (current / maxOf(1.0, r.predictedS)).coerceIn(0.0, 1.0) }
+                    val sug = alt?.let { stability.consider(System.currentTimeMillis(), current, it.evaluation, div, curSd) }
                     _ui.update { it.copy(suggestion = sug ?: it.suggestion,
                         lastCheckSummary = "Checked ${plan.ranked.size} routes at $now: " + if (sug != null) "a faster one is available" else "current route is still best") }
                     if (sug != null) speak(Alert("sug${fix.timeMs}", AlertKind.REROUTE, "Faster route found. ${sug.reason}."))

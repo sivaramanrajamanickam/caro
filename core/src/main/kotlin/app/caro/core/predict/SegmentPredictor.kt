@@ -49,7 +49,19 @@ class SegmentPredictor(
     val config: PredictorConfig = PredictorConfig(),
     /** Global wet-weather multiplier learned across all segments (falls back to the prior). */
     var learnedWetFactor: Double? = null,
+    /** This driver's acceleration/braking (time lost per stop). */
+    var driving: app.caro.core.learn.DrivingProfile = app.caro.core.learn.DrivingProfile(),
 ) {
+    /** Starting estimate for a segment with no history: road-type speed x rush hour + expected junction delay. */
+    fun prior(seg: RoadSegment, key: app.caro.core.time.TimeKey): Triple<Double, Double, JunctionDelay> {
+        val rush = RushHour.factor(seg.kind(), key.dayKey, key.bucket, time.isWorkday(key.dayKey))
+        val j = JunctionModel.at(seg, rush, driving)
+        val drive = seg.baseDurationS * config.coldStartFactor * rush
+        // Lights make the time less predictable: widen the prior where a signal is likely.
+        val sd = sqrt(config.priorSdLog * config.priorSdLog + (j.signalProbability * 0.25) * (j.signalProbability * 0.25))
+        return Triple(drive + j.expectedS, sd, j)
+    }
+
     private data class Agg(val weight: Double, val meanLog: Double, val varLog: Double, val journeys: Int, val drivers: Int)
 
     private fun aggregate(stats: List<BucketStat>, bucket: Int, days: Set<Int>?, spread: Int): Agg? {
@@ -84,9 +96,10 @@ class SegmentPredictor(
         live: LiveState?,
     ): SegmentPrediction {
         val key = time.keyOf(arrivalMs)
-        val priorMean = ln(max(1.0, seg.baseDurationS * config.coldStartFactor))
+        val (priorS, priorSd, _) = prior(seg, key)
+        val priorMean = ln(max(1.0, priorS))
         var mu = priorMean
-        var varLog = config.priorSdLog * config.priorSdLog
+        var varLog = priorSd * priorSd
         var strength = 0.0
         var journeys = 0; var drivers = 0
 

@@ -88,7 +88,8 @@ class CoreTests {
     @Test fun coldStartUsesRoadTypeEstimateConservatively() {
         val seg = Fixtures.straightRoute().segments[1]
         val p = predictor.predict(seg, mon0700, mon0700, Condition.NORMAL, null, null)
-        assertTrue(p.meanS > seg.baseDurationS && p.meanS < seg.baseDurationS * 1.3)
+        // 7 AM Monday: road-type time plus morning rush and any junction delay, but not absurd.
+        assertTrue(p.meanS > seg.baseDurationS && p.meanS < seg.baseDurationS * 2.2 + 90)
         assertEquals(CongestionLevel.UNKNOWN, p.congestion)
         assertTrue(p.p10S < p.meanS && p.p90S > p.meanS)
     }

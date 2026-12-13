@@ -140,11 +140,12 @@ object OsrmParser {
         val cum = DoubleArray(n).also { c -> for (i in 1 until n) c[i] = c[i - 1] + edgeDist[i - 1] }
         val junctionIdx = sortedSetOf<Int>()
         val classAt = HashMap<Int, Set<String>>()
+        val armsAt = HashMap<Int, Int>(); val lanesAt = HashMap<Int, Int>()
         var cursor = 0
         for (it in intersections) {
             val idx = nearestVertex(geometry, it.location, cursor) ?: continue
             cursor = idx
-            if (it.branches >= 3) junctionIdx += idx
+            if (it.branches >= 3) { junctionIdx += idx; armsAt[idx] = it.branches; if (it.lanes.isNotEmpty()) lanesAt[idx] = it.lanes.size }
             if (it.classes.isNotEmpty()) classAt[idx] = it.classes
         }
         val names = ArrayList<Pair<Int, String>>()
@@ -186,6 +187,9 @@ object OsrmParser {
                         roadName = nameAt(start), classes = classes,
                         complete = startsAtCut && endsAtJunction && nodes[start] > 0 && nodes[i] > 0,
                         headingChangeDeg = heading,
+                        endArms = armsAt[i] ?: 0,
+                        endTurnDeg = if (i in 1 until n - 1) Geo.turnDeg(Geo.bearingDeg(geometry[i - 1], geometry[i]), Geo.bearingDeg(geometry[i], geometry[i + 1])) else 0.0,
+                        endLanes = lanesAt[i] ?: 0,
                     )
                 }
                 start = i

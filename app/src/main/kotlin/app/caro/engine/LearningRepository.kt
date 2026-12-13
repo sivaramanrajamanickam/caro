@@ -64,7 +64,7 @@ class LearningRepository(
         if (matched.isEmpty()) { db.journeys().upsert(j.copy(status = "PROCESSED", actualS = actualS, note = "Could not match GPS to roads")); return }
 
         val time = routing.timeContext()
-        val predictor = SegmentPredictor(time)
+        val predictor = SegmentPredictor(time, driving = s.driving)
         val pipeline = LearningPipeline(predictor, time)
         val condition = runCatching { Condition.valueOf(j.weather ?: "") }.getOrDefault(Condition.NORMAL).takeIf { it != Condition.EXCEPTIONAL } ?: Condition.NORMAL
         var cal = s.calibration
@@ -99,6 +99,7 @@ class LearningRepository(
         }
         db.learning().insertTraversals(rows)
         settings.setCalibration(cal)
+        settings.setDriving(s.driving.update(fixes))   // learn acceleration / braking from this trip
 
         // Shortcut: the driver's own path beat (or matched) CARO's prediction for its suggested route.
         val main = matched.maxBy { it.distanceM }

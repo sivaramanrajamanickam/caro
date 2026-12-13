@@ -51,6 +51,8 @@ class TimeContext(
     }
 
     /** Days that behave alike: workdays together, rest days + holidays together. */
+    fun isWorkday(dayKey: Int): Boolean = dayKey != TimeKey.HOLIDAY && dayKey !in weekend.restDays.map { it.value }
+
     fun groupOf(dayKey: Int): Set<Int> {
         val rest = weekend.restDays.map { it.value }.toSet() + TimeKey.HOLIDAY
         return if (dayKey in rest) rest else (1..7).toSet() - rest

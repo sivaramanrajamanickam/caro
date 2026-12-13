@@ -100,7 +100,7 @@ class RoutingRepository(
         val res = gen.generate(CandidateRequest(origin, destination, wanted, exclude, shortcuts = shortcuts))
         val wx = weather.current(origin)
         val time = timeContext()
-        val predictor = SegmentPredictor(time)
+        val predictor = SegmentPredictor(time, driving = settings.current().driving)
         val ids = res.routes.flatMap { r -> r.segments.map { it.id } }.toSet()
         val (know, counts) = knowledge(ids, driverHash)
         rememberSegments(res.routes)

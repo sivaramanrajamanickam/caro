@@ -160,12 +160,17 @@ class StabilityPolicy(
     private var confirmations = 0
     private var lastSwitchMs = Long.MIN_VALUE / 2
 
-    fun consider(nowMs: Long, currentRemainingS: Double, best: RouteEvaluation?, divergenceAheadM: Double?): SwitchSuggestion? {
+    /** Also needs the switch to be really better at least [minChance] of the time (not just on average). */
+    var minChance: Double = 0.7
+
+    fun consider(nowMs: Long, currentRemainingS: Double, best: RouteEvaluation?, divergenceAheadM: Double?, currentSdS: Double? = null): SwitchSuggestion? {
         if (best == null || nowMs - lastSwitchMs < cooldownMs) return null
         val saving = currentRemainingS - best.predictedS
         val needed = maxOf(minSavingS, currentRemainingS * minSavingFraction)
         // A switch the driver has no time to act on is worse than none.
         if (saving < needed || (divergenceAheadM != null && divergenceAheadM < 150)) { pendingId = null; confirmations = 0; return null }
+        val chance = if (currentSdS != null) app.caro.core.score.Odds.chanceFaster(best.predictedS, app.caro.core.score.Odds.sdOf(best.p10S, best.p90S), currentRemainingS, currentSdS) else null
+        if (chance != null && chance < minChance) { pendingId = null; confirmations = 0; return null }
         val id = best.route.edgeKeys.hashCode().toString()
         if (id == pendingId) confirmations++ else { pendingId = id; confirmations = 1 }
         if (confirmations < confirmationsNeeded) return null
@@ -174,6 +179,7 @@ class StabilityPolicy(
         val why = buildString {
             append("Saves about ${(saving / 60).toInt().coerceAtLeast(1)} min")
             if (road != null) append(" via $road")
+            if (chance != null) append(", faster about ${app.caro.core.score.Odds.inTen(chance)} times in 10")
             val slow = best.segments.firstOrNull()?.prediction
             if (slow != null && best.confidence < 0.3) append(" (estimate, little data on this road)")
         }

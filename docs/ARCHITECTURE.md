@@ -162,3 +162,18 @@ and flags drift. LightGBM is deployed only if it beats plain statistics on the m
 
 Still to do for a full benchmark: a recorded set of real Klang Valley trips replayed against shortest-distance,
 standard OSRM fastest, history-only and CARO adaptive routing.
+
+## Starting estimates, junctions and driving style (added 2026-12-13)
+Before a segment has its own drive history, its prior travel time is
+`road-type time x 1.08 x rush-hour factor + expected junction delay`:
+- **Rush hour** (`predict/Priors.kt`, `RushHour`): Gaussian bumps at ~7:55 AM and ~6:20 PM on workdays (plus Friday noon),
+  strongest on arterials (+45-55%), weaker on expressways and local roads; mild weekend midday bump.
+- **Junction delay** (`JunctionModel`): at the junction where the segment ends. Chance of traffic lights from road type,
+  number of arms and lanes; signal wait = red^2 / (2 x cycle) for random arrival (cycle 120-150 s; red share 0.45 left,
+  0.55 straight, 0.72 right across traffic, 0.8 U-turn), scaled up in peak queues; give-way delay when no lights;
+  plus the stop-and-go loss `v/(2a) + v/(2b)` weighted by the chance of stopping.
+- **Driving style** (`learn/DrivingProfile.kt`): acceleration a and braking b learned per trip from GPS speed changes
+  (75th percentile, blended), used for the stop loss. Stays on the phone.
+- Measured history replaces these priors through the existing hierarchical shrinkage, junction by junction.
+- **Odds** (`score/Odds.kt`): chance a route is really quicker than the next (normal approximation, shared road reduces
+  the variance of the difference). Route suggestions while driving need >= 70% chance as well as the time-saving threshold.

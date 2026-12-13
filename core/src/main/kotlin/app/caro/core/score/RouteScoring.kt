@@ -184,6 +184,11 @@ object RouteRanker {
             val next = others.minOf { it.predictedS }
             val gain = next - e.predictedS
             add(if (gain >= 60) "Quickest predicted: ${minutes(gain)} min faster than the next option" else "Quickest predicted, but the next option is within a minute")
+            val runner = others.minBy { it.predictedS }
+            val mineLen = e.route.segments.associate { it.id to it.lengthM }
+            val shared = runner.route.segments.sumOf { if (it.id in mineLen) it.lengthM else 0.0 } / maxOf(1.0, e.route.distanceM)
+            val p = Odds.chanceFaster(e.predictedS, Odds.sdOf(e.p10S, e.p90S), runner.predictedS, Odds.sdOf(runner.p10S, runner.p90S), shared)
+            add("Really the quicker one about ${Odds.inTen(p)} times in 10")
         } else if (e !== fastest) {
             add("${minutes(e.predictedS - fastest.predictedS)} min slower than the fastest route")
         }
@@ -205,6 +210,7 @@ object RouteRanker {
             e.knownFraction > 0.05 -> add("Drive history covers ${(e.knownFraction * 100).roundToInt()}% of this route; the rest uses road-type speeds")
             else -> add("No drive history here yet: times come from road types and will improve as you drive")
         }
+        add("9 times in 10 the trip takes ${minutes(e.p90S)} min or less")
         if (e.p90S - e.p10S >= 300) add("Wide time range (${minutes(e.p10S)}-${minutes(e.p90S)} min): conditions here vary a lot")
         if (e.hasToll) add("Uses toll roads")
         if (e.rightTurns >= 4) add("${e.rightTurns} right turns across traffic")

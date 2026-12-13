@@ -56,6 +56,7 @@ data class CaroSettings(
     val alertLanes: Boolean,
     val server: ServerConfig,
     val theme: String = "auto",   // auto | day | night
+    val driving: app.caro.core.learn.DrivingProfile = app.caro.core.learn.DrivingProfile(),
 )
 
 class SettingsRepo(private val ctx: Context) {
@@ -64,6 +65,9 @@ class SettingsRepo(private val ctx: Context) {
         val share = booleanPreferencesKey("share_anonymous")
         val driver = stringPreferencesKey("driver_id")
         val calLog = doublePreferencesKey("cal_log")
+        val accel = doublePreferencesKey("drv_accel")
+        val brake = doublePreferencesKey("drv_brake")
+        val drvTrips = intPreferencesKey("drv_trips")
         val calN = intPreferencesKey("cal_n")
         val calOn = booleanPreferencesKey("cal_on")
         val weekend = stringPreferencesKey("weekend")
@@ -102,6 +106,7 @@ class SettingsRepo(private val ctx: Context) {
         prefs = PersonalPrefs(p[K.avoidTolls] ?: false, p[K.avoidMotorways] ?: false, p[K.reliability] ?: 0.5, p[K.fewerTurns] ?: false, p[K.avoidMinor] ?: false),
         voice = p[K.voice] ?: true,
         theme = p[K.theme] ?: "auto",
+        driving = app.caro.core.learn.DrivingProfile(p[K.accel] ?: 1.4, p[K.brake] ?: 1.8, p[K.drvTrips] ?: 0),
         alertBends = p[K.bends] ?: true,
         alertTraffic = p[K.traffic] ?: true,
         alertLanes = p[K.lanes] ?: true,
@@ -136,6 +141,7 @@ class SettingsRepo(private val ctx: Context) {
         it[K.fewerTurns] = p.fewerTurns; it[K.avoidMinor] = p.avoidMinorRoads
     }
     suspend fun setVoice(v: Boolean) = ctx.store.edit { it[K.voice] = v }
+    suspend fun setDriving(d: app.caro.core.learn.DrivingProfile) = ctx.store.edit { it[K.accel] = d.accelMps2; it[K.brake] = d.brakeMps2; it[K.drvTrips] = d.trips }
     suspend fun setTheme(v: String) = ctx.store.edit { it[K.theme] = v }
     suspend fun setAlerts(bends: Boolean, traffic: Boolean, lanes: Boolean) = ctx.store.edit { it[K.bends] = bends; it[K.traffic] = traffic; it[K.lanes] = lanes }
     suspend fun setServer(osrm: String, photon: String, weather: String, tiles: String, sbUrl: String, sbKey: String) = ctx.store.edit {

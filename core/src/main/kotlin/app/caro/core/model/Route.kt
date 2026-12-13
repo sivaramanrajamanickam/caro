@@ -55,6 +55,9 @@ data class RoadSegment(
     val classes: Set<String>,       // motorway, toll, tunnel, ferry, restricted
     val complete: Boolean,          // starts and ends at a real junction (eligible for learning)
     val headingChangeDeg: Double,   // total absolute heading change along the segment
+    val endArms: Int = 0,           // roads meeting at the end junction (0 = not a junction)
+    val endTurnDeg: Double = 0.0,   // turn made there: + right (across traffic in Malaysia), - left
+    val endLanes: Int = 0,          // lanes on the approach, when the map has them (bigger = bigger junction)
 ) {
     val endDistanceM get() = startDistanceM + lengthM
     val baseSpeedKmh get() = if (baseDurationS > 0) lengthM / baseDurationS * 3.6 else 0.0

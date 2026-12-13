@@ -74,6 +74,9 @@ fun SettingsScreen(vm: MainViewModel, onBack: () -> Unit) {
             Section("Driving-style calibration")
             Text("CARO learns how your pace compares with typical traffic on clear, straight roads, so your trips can be compared fairly with other drivers' trips. " +
                 "It never suggests driving faster. Current factor: ${"%.2f".format(s.calibration.ratio)} from ${s.calibration.samples} samples.", style = MaterialTheme.typography.bodySmall)
+            Text("Learned driving style: pulls away at ${"%.1f".format(s.driving.accelMps2)} m/s², brakes at ${"%.1f".format(s.driving.brakeMps2)} m/s² " +
+                "(${s.driving.trips} trips). Each full stop costs you about ${s.driving.stopLossS(50 / 3.6).toInt()} s at 50 km/h, on top of waiting at the light.",
+                style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(vertical = 4.dp))
             Toggle("Use personal calibration", s.calibration.enabled, vm::setCalibrationEnabled)
             TextButton(onClick = vm::resetCalibration) { Text("Reset calibration") }
 
