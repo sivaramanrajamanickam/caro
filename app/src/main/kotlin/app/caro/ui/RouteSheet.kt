@@ -26,6 +26,9 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.AddLocationAlt
+import androidx.compose.runtime.collectAsState
+import kotlin.math.roundToInt
+import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Navigation
@@ -79,6 +82,9 @@ fun routeColor(i: Int) = listOf(Color(0xFF1565F0), Color(0xFF00897B), Color(0xFF
 @Composable
 fun RouteSheet(vm: MainViewModel, plan: PlanUi, mode: RouteMode, prefs: PersonalPrefs, onClose: () -> Unit) {
     var showPrefs by remember { mutableStateOf(false) }
+    val st = vm.settings.collectAsState().value
+    var whatIfOpen by remember { mutableStateOf(false) }
+    var whatIfKmh by remember(st?.whatIfKmh) { mutableStateOf((st?.whatIfKmh ?: 40).toFloat()) }
     val ctx = LocalContext.current
     Surface(shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp), shadowElevation = 12.dp, modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.navigationBarsPadding().padding(top = 10.dp).heightIn(max = 560.dp).animateContentSize()) {
@@ -109,6 +115,9 @@ fun RouteSheet(vm: MainViewModel, plan: PlanUi, mode: RouteMode, prefs: Personal
                 if (plan.departureMs != null) TextButton(onClick = { vm.setDeparture(null) }) { Text("Now") }
                 plan.result?.weather?.let { w -> AssistChip(onClick = {}, label = { Text(w.label) }, leadingIcon = { Icon(Icons.Filled.WaterDrop, null, Modifier.size(18.dp)) }) }
                 Spacer(Modifier.weight(1f))
+                if (st?.whatIfEnabled == true) androidx.compose.material3.FilterChip(selected = whatIfOpen, onClick = { whatIfOpen = !whatIfOpen },
+                    label = { Text(if (whatIfOpen) "${whatIfKmh.toInt()} km/h" else "What if") },
+                    leadingIcon = { Icon(Icons.Filled.Speed, null, Modifier.size(18.dp)) })
                 IconButton(onClick = { showPrefs = !showPrefs }) { Icon(Icons.Filled.Tune, "Preferences") }
             }
             SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)) {
@@ -119,6 +128,14 @@ fun RouteSheet(vm: MainViewModel, plan: PlanUi, mode: RouteMode, prefs: Personal
                 }
             }
             if (showPrefs) PrefsPanel(prefs, vm::setPrefs)
+            if (whatIfOpen && st?.whatIfEnabled == true) Column(Modifier.padding(horizontal = 20.dp, vertical = 4.dp)) {
+                Text("What if I average ${whatIfKmh.toInt()} km/h door to door?", style = MaterialTheme.typography.titleSmall)
+                androidx.compose.material3.Slider(value = whatIfKmh, onValueChange = { whatIfKmh = (it / 5).roundToInt() * 5f },
+                    valueRange = 10f..120f, steps = 21, onValueChangeFinished = { vm.setWhatIf(true, whatIfKmh.toInt()) })
+                Text("Each route below shows how long it would take at this average (including stops), next to CARO's own prediction. " +
+                    "Just for comparison: it doesn't change which route is recommended.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
             StopsPanel(vm, plan)
             if (plan.loading) {
                 LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp))
@@ -127,7 +144,8 @@ fun RouteSheet(vm: MainViewModel, plan: PlanUi, mode: RouteMode, prefs: Personal
             plan.error?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(20.dp)) }
             val ranked = plan.result?.ranked.orEmpty()
             Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(horizontal = 14.dp)) {
-                ranked.forEachIndexed { i, r -> RouteCard(i, r, i == plan.selected, onClick = { vm.select(i) }) }
+                ranked.forEachIndexed { i, r -> RouteCard(i, r, i == plan.selected, onClick = { vm.select(i) },
+                    whatIfKmh = if (whatIfOpen && st?.whatIfEnabled == true) whatIfKmh.toDouble() else null) }
                 plan.result?.let { res ->
                     Text(buildString {
                         append("${ranked.size} routes compared from ${res.requests} routing requests in ${"%.1f".format(res.computedMs / 1000.0)} s")
@@ -205,7 +223,7 @@ private fun PrefsPanel(p: PersonalPrefs, onChange: (PersonalPrefs) -> Unit) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun RouteCard(i: Int, r: RankedRoute, selected: Boolean, onClick: () -> Unit) {
+fun RouteCard(i: Int, r: RankedRoute, selected: Boolean, onClick: () -> Unit, whatIfKmh: Double? = null) {
     val e = r.evaluation
     var expanded by remember { mutableStateOf(false) }
     Card(
@@ -226,6 +244,16 @@ fun RouteCard(i: Int, r: RankedRoute, selected: Boolean, onClick: () -> Unit) {
                     Text("${mins(e.p10S)} – ${mins(e.p90S)} · ${"%.1f".format(e.route.distanceM / 1000)} km", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 ScoreRing(r.efficiencyScore)
+            }
+            if (whatIfKmh != null && whatIfKmh > 0) {
+                val s = e.route.distanceM / (whatIfKmh / 3.6)
+                val diff = s - e.predictedS
+                val departMs = e.etaMs - (e.predictedS * 1000).toLong()
+                Surface(color = MaterialTheme.colorScheme.secondaryContainer, shape = RoundedCornerShape(10.dp), modifier = Modifier.padding(top = 8.dp).fillMaxWidth()) {
+                    Text("At ${whatIfKmh.toInt()} km/h: ${mins(s)} · arrive ${clock(departMs + (s * 1000).toLong())}  " +
+                        "(${if (kotlin.math.abs(diff) < 60) "same as" else if (diff < 0) "${mins(-diff)} quicker than" else "${mins(diff)} slower than"} CARO's ${mins(e.predictedS)})",
+                        style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSecondaryContainer, modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp))
+                }
             }
             Spacer(Modifier.height(6.dp))
             Text((if (e.route.source == "shortcut") "Your shortcut · " else "") + "via " + (e.route.mainRoads(2).joinToString(", ").ifBlank { "local roads" }),

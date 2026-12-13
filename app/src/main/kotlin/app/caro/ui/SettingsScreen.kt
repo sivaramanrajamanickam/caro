@@ -56,6 +56,8 @@ fun SettingsScreen(vm: MainViewModel, onBack: () -> Unit) {
                 }
             }
 
+            Toggle("Show the \"what if I average … km/h\" tool on the route list", s.whatIfEnabled) { vm.setWhatIf(it, s.whatIfKmh) }
+
             Section("Voice & alerts")
             Toggle("Spoken directions", s.voice, vm::setVoice)
             Toggle("Warn about sharp bends", s.alertBends) { vm.setAlerts(it, s.alertTraffic, s.alertLanes) }
