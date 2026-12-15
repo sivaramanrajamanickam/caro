@@ -82,3 +82,22 @@ class PriorTests {
         check(Odds.chanceFaster(1000.0, 120.0, 1060.0, 120.0, 0.8) > Odds.chanceFaster(1000.0, 120.0, 1060.0, 120.0, 0.0))
     }
 }
+
+class SearchQueryTests {
+    @Test fun expandsMalaysianShortForms() {
+        val v = app.caro.core.search.MalaysianQuery.variants("SMK Malim")
+        org.junit.Assert.assertEquals("SMK Malim", v[0])
+        org.junit.Assert.assertTrue(v.toString(), v.any { it == "sekolah menengah kebangsaan malim" })
+        val back = app.caro.core.search.MalaysianQuery.variants("Sekolah Kebangsaan Bukit Baru")
+        org.junit.Assert.assertTrue(back.toString(), back.any { it.startsWith("SK ") })
+        org.junit.Assert.assertTrue(app.caro.core.search.MalaysianQuery.variants("Tmn Merdeka").any { it == "taman merdeka" })
+    }
+
+    @Test fun nearbyMatchBeatsFarFamousOne() {
+        data class R(val name: String, val km: Double, val order: Int)
+        val items = listOf(R("Sekolah Menengah Kebangsaan Malim", 180.0, 0), R("SMK Malim", 4.0, 3), R("Malim Nawar", 2.0, 1))
+        val ranked = app.caro.core.search.MalaysianQuery.rank("SMK Malim", items, { it.name }, { it.km * 1000 }, { it.order })
+        org.junit.Assert.assertEquals("SMK Malim", ranked[0].name)
+        org.junit.Assert.assertEquals("Malim Nawar", ranked.last().name)
+    }
+}

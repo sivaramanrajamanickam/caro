@@ -11,6 +11,7 @@ import app.caro.data.ServerConfig
 import app.caro.data.SegmentStatEntity
 import app.caro.data.TraversalEntity
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -162,13 +163,27 @@ class PhotonClient(private val server: () -> ServerConfig) {
     val failover = Failover({ Failover.list(server().photonUrl, ServerConfig.DEFAULT_PHOTON) })
     suspend fun search(query: String, near: LatLng?): List<PlaceResult> {
         if (query.isBlank()) return emptyList()
-        fun url(base: String) = buildString {
-            append(base).append("/api/?limit=10&lang=en&q=").append(Http.enc(query))
-            if (near != null) append("&lat=${near.lat}&lon=${near.lon}&location_bias_scale=0.4")
+        fun url(base: String, q: String) = buildString {
+            append(base).append("/api/?limit=15&lang=en&q=").append(Http.enc(q))
+            // Prefer places around you (zoom 9 ~ a state-sized area), with less weight on how "famous" a place is.
+            if (near != null) append("&lat=${near.lat}&lon=${near.lon}&zoom=9&location_bias_scale=0.15")
             // Peninsular Malaysia + Singapore bounding box keeps results relevant.
             append("&bbox=99.5,1.1,104.7,6.8")
         }
-        return parse(failover.call { Http.get(url(it)) }, near)
+        // "SMK Malim" is stored as "Sekolah Menengah Kebangsaan Malim" in the map data: search both spellings.
+        val variants = app.caro.core.search.MalaysianQuery.variants(query)
+        val all = kotlinx.coroutines.coroutineScope {
+            variants.map { v -> async { runCatching { parse(failover.call { Http.get(url(it, v)) }, near) }.getOrNull() } }.map { it.await() }
+        }
+        if (all.all { it == null }) parse(failover.call { Http.get(url(it, query)) }, near)   // surface the real error
+        val order = HashMap<String, Int>()
+        val merged = ArrayList<PlaceResult>()
+        all.filterNotNull().forEach { list -> list.forEachIndexed { i, r ->
+            val k = "${r.name.lowercase()}|${"%.3f".format(r.position.lat)}|${"%.3f".format(r.position.lon)}"
+            if (k !in order) { order[k] = i; merged += r } else order[k] = minOf(order[k]!!, i)
+        } }
+        fun key(r: PlaceResult) = "${r.name.lowercase()}|${"%.3f".format(r.position.lat)}|${"%.3f".format(r.position.lon)}"
+        return app.caro.core.search.MalaysianQuery.rank(query, merged, { it.name }, { it.distanceM }, { order[key(it)] ?: 10 }).take(12)
     }
 
     /**
