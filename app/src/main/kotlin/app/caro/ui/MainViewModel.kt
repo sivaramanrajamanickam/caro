@@ -101,8 +101,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         searchJob = viewModelScope.launch {
             delay(350)   // debounce while typing
             _search.update { it.copy(loading = true) }
-            runCatching { c.photon.search(q.trim(), _location.value?.position) }
-                .onSuccess { r -> _search.update { it.copy(results = r.sortedBy { x -> x.distanceM ?: 0.0 }.sortedByDescending { x -> x.name.contains(q.trim(), true) }, loading = false) } }
+            runCatching { c.searchPlaces(q.trim(), _location.value?.position) }
+                .onSuccess { r -> _search.update { it.copy(results = r, loading = false) } }
                 .onFailure { e -> _search.update { it.copy(loading = false, error = "Search needs internet (${e.message?.take(40)})") } }
         }
     }
@@ -153,23 +153,23 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 val parts = addr.split(',').map { it.trim() }.filter { it.isNotEmpty() }
                 val postcodeTown = parts.firstOrNull { Regex("\\b\\d{5}\\b").containsMatchIn(it) }
                 listOfNotNull(postcodeTown, parts.takeLast(2).joinToString(", "), addr).distinct().firstNotNullOfOrNull { q ->
-                    runCatching { c.photon.search(q, me).firstOrNull()?.position }.getOrNull()
+                    runCatching { c.searchPlaces(q, me).firstOrNull()?.position }.getOrNull()
                 }
             }
             val bias = area ?: me
             val q = p.name ?: p.address ?: text.take(120)
-            val found = runCatching { c.photon.search(q, bias) }.getOrNull().orEmpty()
+            val found = runCatching { c.searchPlaces(q, bias) }.getOrNull().orEmpty()
             val hit = found.minByOrNull { r ->
                 val km = bias?.let { app.caro.core.geo.Geo.distanceM(it, r.position) / 1000 } ?: 0.0
                 (1 - app.caro.core.search.MalaysianQuery.nameMatch(q, r.name)) * 50 + km
             }?.takeIf { r -> area == null || app.caro.core.geo.Geo.distanceM(area, r.position) < 40_000 }
                 ?: found.firstOrNull()?.takeIf { area == null }
             if (hit != null) choose(Destination(p.name ?: hit.name, p.address ?: hit.address, hit.position))
-            else if (area != null) {
-                _toast.value = "Exact place not on the free map; using the area from its address. Check the pin."
-                choose(Destination(p.name ?: "Shared place", p.address ?: "", area))
+            else {
+                // Let the user pick from the closest matches instead of guessing.
+                _toast.value = "Couldn't pin that place exactly. Pick the right one from the list."
+                go(Screen.SEARCH); query(p.name ?: q)
             }
-            else { _toast.value = "Couldn't find that shared place. Try searching for it."; go(Screen.SEARCH) }
         }
     }
 
@@ -258,6 +258,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun setConsent(v: Boolean) = viewModelScope.launch { c.settings.setConsent(v); c.settings.ensureDriverId() }
     fun setShare(v: Boolean) = viewModelScope.launch { c.settings.setShare(v) }
     fun setVoice(v: Boolean) = viewModelScope.launch { c.settings.setVoice(v) }
+    val placesStatus get() = c.places.status
+    fun setPlaces(on: Boolean, wifiOnly: Boolean, months: Int) = viewModelScope.launch {
+        c.settings.setPlaces(on, wifiOnly, months)
+        val ctx = getApplication<android.app.Application>()
+        if (on) app.caro.engine.PlacesWorker.schedule(ctx, wifiOnly, months)
+        else { app.caro.engine.PlacesWorker.cancel(ctx); c.places.delete() }
+    }
+    fun updatePlacesNow() = viewModelScope.launch { c.places.update(force = false) }
     fun setWhatIf(on: Boolean, kmh: Int) = viewModelScope.launch { c.settings.setWhatIf(on, kmh) }
     fun setTheme(v: String) = viewModelScope.launch { c.settings.setTheme(v) }
     fun setAlerts(b: Boolean, t: Boolean, l: Boolean) = viewModelScope.launch { c.settings.setAlerts(b, t, l) }

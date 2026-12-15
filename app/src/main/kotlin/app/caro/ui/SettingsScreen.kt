@@ -58,6 +58,26 @@ fun SettingsScreen(vm: MainViewModel, onBack: () -> Unit) {
 
             Toggle("Show the \"what if I average … km/h\" tool on the route list", s.whatIfEnabled) { vm.setWhatIf(it, s.whatIfKmh) }
 
+            Section("Better place search (optional)")
+            val ps by vm.placesStatus.collectAsState()
+            Text("Downloads about 35 MB once (about 75 MB on the phone) of schools, shops, clinics, offices and more from Overture Maps " +
+                "(open data from Meta, Microsoft, OpenStreetMap and others). Finds far more places than the free map alone, and search works offline. " +
+                "Each update replaces the old file, so it never grows.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Toggle("Download place data", s.placesEnabled) { vm.setPlaces(it, s.placesWifiOnly, s.placesMonths) }
+            if (s.placesEnabled) {
+                Toggle("Wi-Fi only", s.placesWifiOnly) { vm.setPlaces(true, it, s.placesMonths) }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(1 to "Update monthly", 3 to "Every 3 months", 0 to "Never").forEach { (m, l) ->
+                        androidx.compose.material3.FilterChip(selected = s.placesMonths == m, onClick = { vm.setPlaces(true, s.placesWifiOnly, m) }, label = { Text(l) })
+                    }
+                }
+                Text(buildString {
+                    if (ps.installed) append("Installed: ${"%,d".format(ps.count)} places, ${ps.bytes / 1_000_000} MB, data ${ps.release ?: "?"}") else append("Not downloaded yet${if (s.placesWifiOnly) " (waiting for Wi-Fi)" else ""}")
+                    ps.message?.let { append(" · $it") }
+                }, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(vertical = 4.dp))
+                TextButton(onClick = vm::updatePlacesNow, enabled = !ps.busy) { Text(if (ps.installed) "Check for update now" else "Download now") }
+            }
+
             Section("Voice & alerts")
             Toggle("Spoken directions", s.voice, vm::setVoice)
             Toggle("Warn about sharp bends", s.alertBends) { vm.setAlerts(it, s.alertTraffic, s.alertLanes) }
@@ -133,7 +153,7 @@ fun SettingsScreen(vm: MainViewModel, onBack: () -> Unit) {
             Section("About")
             Text("CARO ${app.caro.BuildConfig.VERSION_NAME} · this phone compares ${vm.c.candidatesPerCheck} route candidates per check (${"%.1f".format(vm.c.totalRamMb / 1024.0)} GB RAM)",
                 style = MaterialTheme.typography.bodySmall)
-            Text("Map data © OpenStreetMap contributors. Tiles: OpenFreeMap. Routing: OSRM. Search: Photon by Komoot. Weather: Open-Meteo.",
+            Text("Map data © OpenStreetMap contributors. Tiles: OpenFreeMap. Routing: OSRM. Search: Photon by Komoot; offline places: Overture Maps Foundation (CDLA-Permissive-2.0). Weather: Open-Meteo.",
                 style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(bottom = 40.dp))
         }
     }

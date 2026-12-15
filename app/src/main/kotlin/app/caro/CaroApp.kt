@@ -18,6 +18,7 @@ import app.caro.net.WeatherClient
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import org.maplibre.android.MapLibre
 
@@ -34,6 +35,18 @@ class AppContainer(ctx: Context) {
     val photon = PhotonClient { server }
     val weather = WeatherClient { server }
     val supabase = SupabaseClient { server }
+    val places = app.caro.engine.OfflinePlaces(ctx)
+
+    /** Place search: online (Photon) + the optional offline Overture file, merged and ranked together. */
+    suspend fun searchPlaces(q: String, near: app.caro.core.geo.LatLng?): List<app.caro.net.PlaceResult> = kotlinx.coroutines.coroutineScope {
+        val off = async { runCatching { places.search(q, near) }.getOrDefault(emptyList()) }
+        val on = async { runCatching { photon.search(q, near) } }
+        val offline = off.await(); val online = on.await()
+        if (online.isFailure && offline.isEmpty()) throw online.exceptionOrNull()!!
+        val merged = (online.getOrDefault(emptyList()) + offline)
+            .distinctBy { "${it.name.lowercase().take(30)}|${"%.3f".format(it.position.lat)}|${"%.3f".format(it.position.lon)}" }
+        app.caro.core.search.MalaysianQuery.rank(q, merged, { it.name }, { it.distanceM }, { 0 }).take(15)
+    }
 
     val totalRamMb: Long
     val candidatesPerCheck: Int
@@ -60,5 +73,9 @@ class CaroApp : Application() {
         MapLibre.getInstance(this)
         container = AppContainer(this)
         app.caro.engine.LearnWorker.enqueue(this)   // pick up any trip left unprocessed
+        container.scope.launch {
+            val st = container.settings.current()
+            if (st.placesEnabled && !container.places.status.value.installed) app.caro.engine.PlacesWorker.schedule(this@CaroApp, st.placesWifiOnly, st.placesMonths)
+        }
     }
 }

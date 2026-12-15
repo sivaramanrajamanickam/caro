@@ -59,6 +59,9 @@ data class CaroSettings(
     val driving: app.caro.core.learn.DrivingProfile = app.caro.core.learn.DrivingProfile(),
     val whatIfEnabled: Boolean = true,      // show the "what if I average X km/h" tool
     val whatIfKmh: Int = 40,
+    val placesEnabled: Boolean = false,     // offline Overture place search (optional download)
+    val placesWifiOnly: Boolean = true,
+    val placesMonths: Int = 1,              // update every N months, 0 = never
 )
 
 class SettingsRepo(private val ctx: Context) {
@@ -75,6 +78,9 @@ class SettingsRepo(private val ctx: Context) {
         val weekend = stringPreferencesKey("weekend")
         val theme = stringPreferencesKey("theme")
         val whatIfOn = booleanPreferencesKey("whatif_on")
+        val placesOn = booleanPreferencesKey("places_on")
+        val placesWifi = booleanPreferencesKey("places_wifi")
+        val placesMonths = intPreferencesKey("places_months")
         val whatIfKmh = intPreferencesKey("whatif_kmh")
         val holidays = stringPreferencesKey("holidays")
         val mode = stringPreferencesKey("mode")
@@ -112,6 +118,9 @@ class SettingsRepo(private val ctx: Context) {
         theme = p[K.theme] ?: "auto",
         whatIfEnabled = p[K.whatIfOn] ?: true,
         whatIfKmh = p[K.whatIfKmh] ?: 40,
+        placesEnabled = p[K.placesOn] ?: false,
+        placesWifiOnly = p[K.placesWifi] ?: true,
+        placesMonths = p[K.placesMonths] ?: 1,
         driving = app.caro.core.learn.DrivingProfile(p[K.accel] ?: 1.4, p[K.brake] ?: 1.8, p[K.drvTrips] ?: 0),
         alertBends = p[K.bends] ?: true,
         alertTraffic = p[K.traffic] ?: true,
@@ -148,6 +157,7 @@ class SettingsRepo(private val ctx: Context) {
     }
     suspend fun setVoice(v: Boolean) = ctx.store.edit { it[K.voice] = v }
     suspend fun setDriving(d: app.caro.core.learn.DrivingProfile) = ctx.store.edit { it[K.accel] = d.accelMps2; it[K.brake] = d.brakeMps2; it[K.drvTrips] = d.trips }
+    suspend fun setPlaces(on: Boolean, wifiOnly: Boolean, months: Int) = ctx.store.edit { it[K.placesOn] = on; it[K.placesWifi] = wifiOnly; it[K.placesMonths] = months }
     suspend fun setWhatIf(on: Boolean, kmh: Int) = ctx.store.edit { it[K.whatIfOn] = on; it[K.whatIfKmh] = kmh }
     suspend fun setTheme(v: String) = ctx.store.edit { it[K.theme] = v }
     suspend fun setAlerts(bends: Boolean, traffic: Boolean, lanes: Boolean) = ctx.store.edit { it[K.bends] = bends; it[K.traffic] = traffic; it[K.lanes] = lanes }

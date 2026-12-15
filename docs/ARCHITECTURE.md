@@ -177,3 +177,11 @@ Before a segment has its own drive history, its prior travel time is
 - Measured history replaces these priors through the existing hierarchical shrinkage, junction by junction.
 - **Odds** (`score/Odds.kt`): chance a route is really quicker than the next (normal approximation, shared road reduces
   the variance of the difference). Route suggestions while driving need >= 70% chance as well as the time-saving threshold.
+
+## Offline place search (Overture) (added 2026-12-15)
+`places/build_places.py` (monthly workflow `places.yml`) reads Overture Maps Places for the Peninsular Malaysia +
+Singapore box straight from the public S3 bucket, keeps open places with confidence >= 0.6 (~576k), and writes a
+SQLite file: `places` (name, category id, short address, lat, lon) + contentless FTS4 `places_fts(alt)` where `alt`
+is the name with Malaysian short forms expanded. ~75 MB, ~33 MB gzipped, published as release asset `places-latest`.
+The app (optional, Settings) downloads it with WorkManager (Wi-Fi only by default), verifies it, swaps it in, and
+`AppContainer.searchPlaces` merges it with Photon results ranked by `MalaysianQuery.rank`.
