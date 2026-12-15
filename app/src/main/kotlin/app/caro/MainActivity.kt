@@ -67,9 +67,23 @@ import app.caro.ui.SettingsScreen
 class MainActivity : ComponentActivity() {
     private val vm: MainViewModel by viewModels()
 
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent); setIntent(intent); handleIntent(intent)
+    }
+
+    private fun handleIntent(i: android.content.Intent?) {
+        val text = when (i?.action) {
+            android.content.Intent.ACTION_SEND -> listOfNotNull(i.getStringExtra(android.content.Intent.EXTRA_SUBJECT), i.getStringExtra(android.content.Intent.EXTRA_TEXT)).joinToString("\n")
+            android.content.Intent.ACTION_VIEW -> i.dataString
+            else -> null
+        }
+        if (!text.isNullOrBlank()) { vm.handleShared(text); i?.action = null }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        handleIntent(intent)
         setContent { val st by vm.settings.collectAsState(); CaroTheme(st?.theme ?: "auto") { Root(vm) } }
     }
 

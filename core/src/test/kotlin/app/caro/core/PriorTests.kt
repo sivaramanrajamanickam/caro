@@ -101,3 +101,23 @@ class SearchQueryTests {
         org.junit.Assert.assertEquals("Malim Nawar", ranked.last().name)
     }
 }
+
+class SharedLocationTests {
+    private val S = app.caro.core.search.SharedLocation
+    @Test fun readsCommonShareFormats() {
+        val g = S.parse("https://www.google.com/maps/place/Sekolah+Menengah+Kebangsaan+Malim/@2.2401,102.2601,17z/data=!3m1!4b1!4m6!3m5!1s0x0:0x0!8m2!3d2.2405!4d102.2610")
+        org.junit.Assert.assertEquals(2.2405, g.position!!.lat, 1e-6); org.junit.Assert.assertEquals(102.2610, g.position!!.lon, 1e-6)
+        org.junit.Assert.assertEquals("Sekolah Menengah Kebangsaan Malim", g.name)
+        val geo = S.parse("geo:3.1390,101.6869?q=3.1390,101.6869(Rumah Ali)")
+        org.junit.Assert.assertEquals(3.1390, geo.position!!.lat, 1e-6); org.junit.Assert.assertEquals("Rumah Ali", geo.name)
+        val plain = S.parse("Meet here 3.0738, 101.5183")
+        org.junit.Assert.assertEquals(101.5183, plain.position!!.lon, 1e-6)
+        val short = S.parse("SMK Malim\nJalan Malim Jaya, 75250 Melaka\nhttps://maps.app.goo.gl/AbCdEf123")
+        org.junit.Assert.assertNull(short.position)
+        org.junit.Assert.assertEquals("https://maps.app.goo.gl/AbCdEf123", short.shortLink)
+        org.junit.Assert.assertEquals("SMK Malim", short.name)
+        org.junit.Assert.assertEquals("Jalan Malim Jaya, 75250 Melaka", short.address)
+        val textOnly = S.parse("Masjid Negara, Kuala Lumpur")
+        org.junit.Assert.assertNull(textOnly.position); org.junit.Assert.assertEquals("Masjid Negara, Kuala Lumpur", textOnly.name)
+    }
+}

@@ -31,6 +31,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.Map
@@ -151,6 +152,19 @@ fun SearchScreen(
                         Column {
                             Text("Choose on map", style = MaterialTheme.typography.bodyLarge)
                             Text("Long-press anywhere on the map", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                    val ctx = androidx.compose.ui.platform.LocalContext.current
+                    Row(Modifier.fillMaxWidth().clickable {
+                        val cm = ctx.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                        val clip = cm.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(ctx)?.toString().orEmpty()
+                        if (clip.isBlank()) vm.toast("Copy a Google Maps / Waze link or an address first, then tap here.") else vm.handleShared(clip)
+                    }.padding(horizontal = 20.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Filled.ContentPaste, null, tint = MaterialTheme.colorScheme.primary)
+                        Spacer(Modifier.width(16.dp))
+                        Column {
+                            Text("Paste a link or address", style = MaterialTheme.typography.bodyLarge)
+                            Text("From Google Maps, Waze, WhatsApp or a website. Or use Share > CARO in those apps.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
                     HorizontalDivider()

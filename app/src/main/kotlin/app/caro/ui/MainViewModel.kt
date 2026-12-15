@@ -125,6 +125,28 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** A place shared into CARO (Google Maps / Waze / browser link, geo: link, coordinates or an address). */
+    fun handleShared(text: String) {
+        if (text.isBlank()) return
+        viewModelScope.launch {
+            val p = app.caro.core.search.SharedLocation.parse(text)
+            var pos = p.position
+            if (pos == null && p.shortLink != null) {
+                pos = app.caro.net.Http.redirectChain(p.shortLink!!).firstNotNullOfOrNull { app.caro.core.search.SharedLocation.coordinates(it) }
+            }
+            if (pos != null) {
+                val near = if (p.name == null) runCatching { c.photon.reverse(pos) }.getOrNull() else null
+                choose(Destination(p.name ?: near?.name ?: "Shared place", p.address ?: near?.address ?: "%.5f, %.5f".format(pos.lat, pos.lon), pos))
+                return@launch
+            }
+            // No coordinates: look the name/address up.
+            val q = listOfNotNull(p.name, p.address).joinToString(", ").ifBlank { text.take(120) }
+            val hit = runCatching { c.photon.search(q, null).firstOrNull() ?: p.name?.let { c.photon.search(it, null).firstOrNull() } }.getOrNull()
+            if (hit != null) choose(Destination(hit.name, hit.address, hit.position))
+            else { _toast.value = "Couldn't find that shared place. Try searching for it."; go(Screen.SEARCH) }
+        }
+    }
+
     fun clearPlan() { _plan.value = PlanUi() }
 
     // ---------- routes ----------

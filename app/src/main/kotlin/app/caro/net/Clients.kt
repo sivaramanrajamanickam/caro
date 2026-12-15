@@ -68,6 +68,22 @@ object Http {
     }
 
     fun enc(s: String): String = URLEncoder.encode(s, "UTF-8")
+
+    private val noRedirect by lazy { client.newBuilder().followRedirects(false).followSslRedirects(false).build() }
+
+    /** Follows a short link (e.g. maps.app.goo.gl) hop by hop and returns every address it passes through. */
+    suspend fun redirectChain(url: String, maxHops: Int = 6): List<String> = withContext(Dispatchers.IO) {
+        val out = ArrayList<String>(); var u = url
+        repeat(maxHops) {
+            val next = runCatching {
+                noRedirect.newCall(Request.Builder().url(u).header("User-Agent", "Mozilla/5.0 (Android) CARO").build()).execute().use { r ->
+                    if (r.isRedirect) r.header("Location")?.let { loc -> r.request.url.resolve(loc)?.toString() } else null
+                }
+            }.getOrNull() ?: return@withContext out
+            out += next; u = next
+        }
+        out
+    }
 }
 
 /**
