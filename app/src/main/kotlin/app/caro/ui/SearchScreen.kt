@@ -31,6 +31,8 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.Map
 import androidx.compose.material.icons.filled.Place
 import androidx.compose.material.icons.filled.Search
@@ -203,9 +205,17 @@ private fun ResultRow(icon: androidx.compose.ui.graphics.vector.ImageVector, tit
             Icon(icon, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(20.dp))
         }
         Spacer(Modifier.width(14.dp))
+        // Long names are cut short; a small arrow appears so the full name/address can be shown, and tapped again to shrink.
+        var expanded by remember(title, subtitle) { mutableStateOf(false) }
+        var cut by remember(title, subtitle) { mutableStateOf(false) }
         Column(Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            if (subtitle.isNotBlank()) Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, maxLines = if (expanded) 6 else 1, overflow = TextOverflow.Ellipsis,
+                onTextLayout = { if (it.hasVisualOverflow) cut = true })
+            if (subtitle.isNotBlank()) Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = if (expanded) 8 else 2, overflow = TextOverflow.Ellipsis,
+                onTextLayout = { if (it.hasVisualOverflow) cut = true })
+        }
+        if (cut || expanded) IconButton(onClick = { expanded = !expanded }) {
+            Icon(if (expanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore, if (expanded) "Show less" else "Show full name", tint = MaterialTheme.colorScheme.primary)
         }
         if (distanceM != null) Text(distanceLabel(distanceM), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         // Clearly labelled "Save" button so everyone can see they can keep this place.
