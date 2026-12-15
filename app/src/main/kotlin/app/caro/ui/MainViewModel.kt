@@ -146,10 +146,29 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 choose(Destination(p.name ?: near?.name ?: "Shared place", p.address ?: near?.address ?: "%.5f, %.5f".format(at.lat, at.lon), at))
                 return@launch
             }
-            // No coordinates: look the name/address up.
-            val q = listOfNotNull(p.name, p.address).joinToString(", ").ifBlank { text.take(120) }
-            val hit = runCatching { c.photon.search(q, null).firstOrNull() ?: p.name?.let { c.photon.search(it, null).firstOrNull() } }.getOrNull()
-            if (hit != null) choose(Destination(hit.name, hit.address, hit.position))
+            // No coordinates (Google "share place" links only carry a private place ID): find it by name,
+            // inside the area the shared address points to (postcode / town), else nearest to you.
+            val me = _location.value?.position
+            val area = p.address?.let { addr ->
+                val parts = addr.split(',').map { it.trim() }.filter { it.isNotEmpty() }
+                val postcodeTown = parts.firstOrNull { Regex("\\b\\d{5}\\b").containsMatchIn(it) }
+                listOfNotNull(postcodeTown, parts.takeLast(2).joinToString(", "), addr).distinct().firstNotNullOfOrNull { q ->
+                    runCatching { c.photon.search(q, me).firstOrNull()?.position }.getOrNull()
+                }
+            }
+            val bias = area ?: me
+            val q = p.name ?: p.address ?: text.take(120)
+            val found = runCatching { c.photon.search(q, bias) }.getOrNull().orEmpty()
+            val hit = found.minByOrNull { r ->
+                val km = bias?.let { app.caro.core.geo.Geo.distanceM(it, r.position) / 1000 } ?: 0.0
+                (1 - app.caro.core.search.MalaysianQuery.nameMatch(q, r.name)) * 50 + km
+            }?.takeIf { r -> area == null || app.caro.core.geo.Geo.distanceM(area, r.position) < 40_000 }
+                ?: found.firstOrNull()?.takeIf { area == null }
+            if (hit != null) choose(Destination(p.name ?: hit.name, p.address ?: hit.address, hit.position))
+            else if (area != null) {
+                _toast.value = "Exact place not on the free map; using the area from its address. Check the pin."
+                choose(Destination(p.name ?: "Shared place", p.address ?: "", area))
+            }
             else { _toast.value = "Couldn't find that shared place. Try searching for it."; go(Screen.SEARCH) }
         }
     }
