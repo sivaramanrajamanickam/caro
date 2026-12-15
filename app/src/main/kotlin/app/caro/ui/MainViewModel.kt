@@ -129,14 +129,21 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun handleShared(text: String) {
         if (text.isBlank()) return
         viewModelScope.launch {
-            val p = app.caro.core.search.SharedLocation.parse(text)
-            var pos = p.position
-            if (pos == null && p.shortLink != null) {
-                pos = app.caro.net.Http.redirectChain(p.shortLink!!).firstNotNullOfOrNull { app.caro.core.search.SharedLocation.coordinates(it) }
+            val parsed = app.caro.core.search.SharedLocation.parse(text)
+            var pos = parsed.position
+            var name = parsed.name
+            if (pos == null && parsed.shortLink != null) {
+                // maps.app.goo.gl/... -> google.com/maps/place/<name>/@lat,lon...!3d<lat>!4d<lon>
+                val chain = app.caro.net.Http.redirectChain(parsed.shortLink!!)
+                pos = chain.firstNotNullOfOrNull { app.caro.core.search.SharedLocation.coordinates(it) }
+                if (name == null) name = chain.firstNotNullOfOrNull { app.caro.core.search.SharedLocation.nameFromUrl(it) }
+                if (pos == null && name == null && chain.isEmpty()) { _toast.value = "Couldn't open that link (no internet?)"; return@launch }
             }
-            if (pos != null) {
-                val near = if (p.name == null) runCatching { c.photon.reverse(pos) }.getOrNull() else null
-                choose(Destination(p.name ?: near?.name ?: "Shared place", p.address ?: near?.address ?: "%.5f, %.5f".format(pos.lat, pos.lon), pos))
+            val p = parsed.copy(name = name)
+            val at = pos
+            if (at != null) {
+                val near = if (p.name == null) runCatching { c.photon.reverse(at) }.getOrNull() else null
+                choose(Destination(p.name ?: near?.name ?: "Shared place", p.address ?: near?.address ?: "%.5f, %.5f".format(at.lat, at.lon), at))
                 return@launch
             }
             // No coordinates: look the name/address up.

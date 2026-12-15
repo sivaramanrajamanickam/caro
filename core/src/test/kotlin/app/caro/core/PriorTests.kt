@@ -117,6 +117,9 @@ class SharedLocationTests {
         org.junit.Assert.assertEquals("https://maps.app.goo.gl/AbCdEf123", short.shortLink)
         org.junit.Assert.assertEquals("SMK Malim", short.name)
         org.junit.Assert.assertEquals("Jalan Malim Jaya, 75250 Melaka", short.address)
+        org.junit.Assert.assertEquals(101.5183, S.coordinates("https://www.google.com/maps/search/3.0738,+101.5183?entry=tts")!!.lon, 1e-6)
+        org.junit.Assert.assertEquals(3.0738, S.coordinates("https://www.google.com/maps/search/3.0738%2C%20101.5183")!!.lat, 1e-6)
+        org.junit.Assert.assertEquals("SMK Malim", S.nameFromUrl("https://maps.google.com/maps?q=SMK+Malim&ftid=0x31d1f:0x9a"))
         val textOnly = S.parse("Masjid Negara, Kuala Lumpur")
         org.junit.Assert.assertNull(textOnly.position); org.junit.Assert.assertEquals("Masjid Negara, Kuala Lumpur", textOnly.name)
     }

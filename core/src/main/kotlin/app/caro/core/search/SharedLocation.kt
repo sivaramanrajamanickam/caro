@@ -28,6 +28,9 @@ object SharedLocation {
         Regex("geo:$NUM,$NUM").find(t)?.let { m -> val la = m.groupValues[1].toDouble(); val lo = m.groupValues[2].toDouble(); if (ok(la, lo)) return LatLng(la, lo) }
         Regex("[?&](?:q|query|ll|destination|daddr|center)=$NUM,$NUM").find(t)?.let { m ->
             val la = m.groupValues[1].toDouble(); val lo = m.groupValues[2].toDouble(); if (ok(la, lo)) return LatLng(la, lo) }
+        // Google: /maps/search/3.1390,+101.6869 or /maps/dir/.../3.1,101.6
+        Regex("/maps/(?:search|dir)/(?:[^?]*/)?$NUM,[+\\s]*$NUM").find(t)?.let { m ->
+            val la = m.groupValues[1].toDouble(); val lo = m.groupValues[2].toDouble(); if (ok(la, lo)) return LatLng(la, lo) }
         AT.find(t)?.let { m -> val la = m.groupValues[1].toDouble(); val lo = m.groupValues[2].toDouble(); if (ok(la, lo)) return LatLng(la, lo) }
         // Plain text like "3.1390, 101.6869" (not inside a URL)
         PAIR.find(URL.replace(t, " "))?.let { m -> val la = m.groupValues[1].toDouble(); val lo = m.groupValues[2].toDouble(); if (ok(la, lo)) return LatLng(la, lo) }
@@ -35,7 +38,7 @@ object SharedLocation {
     }
 
     /** Place name from a Google Maps URL (/maps/place/<name>/...) or geo:0,0?q=<name>. */
-    private fun nameFromUrl(t: String): String? {
+    fun nameFromUrl(t: String): String? {
         Regex("/maps/place/([^/@?]+)").find(t)?.let { return decode(it.groupValues[1]).replace('+', ' ').trim().takeIf { n -> n.isNotEmpty() && coordinates(n) == null } }
         Regex("geo:[^?]*\\?q=([^&(]+)(?:\\(([^)]+)\\))?").find(t)?.let { m ->
             val label = m.groupValues.getOrNull(2)?.takeIf { it.isNotBlank() }
