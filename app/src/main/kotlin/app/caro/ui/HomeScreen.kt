@@ -69,7 +69,8 @@ fun HomeScreen(vm: MainViewModel) {
 
     Box(Modifier.fillMaxSize()) {
         CaroMap(styleUrl, Modifier.fillMaxSize(),
-            onReady = { c -> map = c; c.enableCar(); c.onTrackingDismissed = { following = false } },
+            onReady = { c -> map = c; c.enableCar(); c.onTrackingDismissed = { following = false }
+                vm.c.navigation.levelProbe = { s, w, n, e -> c.roadPieces(s, w, n, e) } },
             onLongPress = { p -> if (drive.mode == DriveMode.IDLE) vm.chooseOnMap(p) },
             onTap = { c, pt -> if (plan.result != null) c.routeAt(pt)?.let { vm.select(it) } })
 

@@ -150,6 +150,34 @@ class AlertPlanner(private val route: CandidateRoute, private val evaluation: Ro
 
     fun bendsAhead() = bends
 
+    // ---- flyover / underpass hints (filled in from the map tiles as the car approaches) ----
+    private val levelHints = java.util.concurrent.ConcurrentHashMap<Int, LevelHint>()
+    private val levelTried = HashMap<Int, Long>()
+    private val decisionPoints: List<Double> = (route.maneuvers.filter { it.type != ManeuverType.DEPART && it.type != ManeuverType.ARRIVE }
+        .map { it.distanceAlongM } + route.splits.map { it.distanceAlongM }).distinctBy { it.toInt() / 25 }.sorted()
+
+    fun levelHintAt(alongM: Double): LevelHint? = levelHints[alongM.toInt()]
+
+    /** Junctions/splits 150 m–1.2 km ahead whose flyover question isn't answered yet (retry every 5 s while map tiles load). */
+    fun levelChecksDue(alongM: Double, nowMs: Long): List<Double> = decisionPoints.filter { d ->
+        val k = d.toInt()
+        d - alongM in 150.0..1200.0 && levelHints[k] == null && (levelTried[k]?.let { it >= 0 && nowMs - it > 5000 } ?: true)
+    }
+
+    /** The map area to look at for one junction: the route from just before it to 420 m after, plus 80 m. */
+    fun levelArea(atM: Double): app.caro.core.geo.Box {
+        val pts = generateSequence(atM - 20) { it + 20 }.takeWhile { it <= atM + 420 }.map { route.line.pointAt(it) }.toList()
+        val pad = 80 / 111_320.0
+        return app.caro.core.geo.Box(pts.minOf { it.lat } - pad, pts.minOf { it.lon } - pad, pts.maxOf { it.lat } + pad, pts.maxOf { it.lon } + pad)
+    }
+
+    fun checkLevel(atM: Double, pieces: List<RoadPiece>, nowMs: Long): LevelHint? {
+        val k = atM.toInt()
+        if (pieces.isEmpty()) { levelTried[k] = nowMs; return null }   // tiles not loaded yet
+        levelTried[k] = -1
+        return RoadLevels.decide(route.line, atM, pieces)?.also { levelHints[k] = it }
+    }
+
     /** Multi-lane road at this point? (fast road class; lane advice matters most there) */
     private fun wideAt(alongM: Double): Boolean {
         val seg = route.segments.lastOrNull { it.startDistanceM <= alongM - 1 } ?: route.segments.firstOrNull() ?: return false
@@ -190,8 +218,20 @@ class AlertPlanner(private val route: CandidateRoute, private val evaluation: Ro
             if (d < 0 || !wideAt(sp.distanceAlongM)) continue
             val prepare = maxOf(300.0, v * 18); val last = maxOf(100.0, v * 6)
             val key = "${sp.distanceAlongM.toInt()}"
+            if (levelHints[sp.distanceAlongM.toInt()] != null) continue   // the flyover hint below says it better
             if (d in (prepare * 0.6)..prepare) fire(out, "split$key", AlertKind.LANE, "Road splits ahead (flyover or slip road): keep ${sp.keepSide} to stay on route")
             else if (d in (last * 0.4)..last) fire(out, "splitnow$key", AlertKind.LANE, "Keep ${sp.keepSide}", urgent = true)
+        }
+        // Flyover / underpass: say plainly whether to go up, stay low, or take the underpass.
+        for ((k, h) in levelHints) {
+            val d = k - state.distanceAlongM
+            if (d < 0) continue
+            val prepare = maxOf(350.0, v * 20); val last = maxOf(120.0, v * 7)
+            val split = route.splits.firstOrNull { it.distanceAlongM.toInt() == k }
+            val what = if (h == LevelHint.UP || h == LevelHint.STAY_LOW) "Flyover" else "Underpass"
+            val side = split?.let { " Keep ${it.keepSide}." } ?: ""
+            if (d in last..prepare) fire(out, "lvl$k", AlertKind.LANE, "$what ahead in ${Instructions.distance(d)}: ${h.phrase}.$side")
+            else if (d in (last * 0.4)..last) fire(out, "lvlnow$k", AlertKind.LANE, h.short + (split?.let { ", keep ${it.keepSide}" } ?: ""), urgent = true)
         }
         // Sharp bends that are not junction turns.
         for (b in bends) {

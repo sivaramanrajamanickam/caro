@@ -186,6 +186,30 @@ class CaroMapController(private val map: MapLibreMap, private val style: Style, 
         }
     }
 
+    /** Car roads from the loaded vector tiles inside a box, with bridge (+) / tunnel (-) level. */
+    fun roadPieces(south: Double, west: Double, north: Double, east: Double): List<app.caro.core.nav.RoadPiece> = runCatching {
+        val src = style.sources.filterIsInstance<org.maplibre.android.style.sources.VectorSource>().firstOrNull() ?: return emptyList()
+        val roads = setOf("motorway", "trunk", "primary", "secondary", "tertiary", "minor", "service")
+        val out = ArrayList<app.caro.core.nav.RoadPiece>()
+        for (f in src.querySourceFeatures(arrayOf("transportation"), null)) {
+            val cls = if (f.hasProperty("class")) f.getStringProperty("class") else null
+            if (cls != null && cls !in roads) continue
+            val brunnel = if (f.hasProperty("brunnel")) f.getStringProperty("brunnel") else null
+            val layer = if (f.hasProperty("layer")) f.getNumberProperty("layer")?.toInt() else null
+            val level = app.caro.core.nav.RoadLevels.levelOf(brunnel, layer)
+            val lines: List<List<org.maplibre.geojson.Point>> = when (val g = f.geometry()) {
+                is org.maplibre.geojson.LineString -> listOf(g.coordinates())
+                is org.maplibre.geojson.MultiLineString -> g.coordinates()
+                else -> emptyList()
+            }
+            for (l in lines) {
+                if (l.none { it.latitude() in south..north && it.longitude() in west..east }) continue
+                out += app.caro.core.nav.RoadPiece(level, l.map { LatLng(it.latitude(), it.longitude()) })
+            }
+        }
+        out
+    }.getOrDefault(emptyList())
+
     fun showTrail(points: List<LatLng>) {
         style.getSourceAs<GeoJsonSource>(SRC_TRAIL)?.setGeoJson(
             if (points.size < 2) FeatureCollection.fromFeatures(emptyList())

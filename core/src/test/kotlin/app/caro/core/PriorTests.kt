@@ -162,3 +162,55 @@ class CorridorTests {
         org.junit.Assert.assertTrue("tiles=$tiles", tiles in 50..3000)
     }
 }
+
+class RoadLevelTests {
+    private fun ll(n: Double, e: Double) = app.caro.core.geo.LatLng(4.6 + n / 111_320.0, 101.1 + e / 111_000.0)
+
+    // Flyover goes straight on (bridge), the ground road drifts 15 m to the left then runs alongside.
+    private val flyover = app.caro.core.nav.RoadPiece(1, listOf(ll(50.0, 0.0), ll(500.0, 0.0)))
+    private val ground = app.caro.core.nav.RoadPiece(0, listOf(ll(0.0, 0.0), ll(50.0, 0.0), ll(150.0, -15.0), ll(500.0, -15.0)))
+
+    @org.junit.Test
+    fun routeBelowTheFlyoverSaysStayLow() {
+        val route = app.caro.core.geo.MeasuredLine(listOf(ll(-200.0, 0.0), ll(0.0, 0.0), ll(50.0, 0.0), ll(150.0, -15.0), ll(500.0, -15.0)))
+        org.junit.Assert.assertEquals(app.caro.core.nav.LevelHint.STAY_LOW, app.caro.core.nav.RoadLevels.decide(route, 200.0, listOf(flyover, ground)))
+    }
+
+    @org.junit.Test
+    fun routeOnTheFlyoverSaysGoUp() {
+        val route = app.caro.core.geo.MeasuredLine(listOf(ll(-200.0, 0.0), ll(0.0, 0.0), ll(500.0, 0.0)))
+        org.junit.Assert.assertEquals(app.caro.core.nav.LevelHint.UP, app.caro.core.nav.RoadLevels.decide(route, 200.0, listOf(flyover, ground)))
+    }
+
+    @org.junit.Test
+    fun stackedRoadsOrPlainBridgeGiveNoHint() {
+        val route = app.caro.core.geo.MeasuredLine(listOf(ll(-200.0, 0.0), ll(500.0, 0.0)))
+        val below = app.caro.core.nav.RoadPiece(0, listOf(ll(0.0, 1.0), ll(500.0, 1.0)))   // directly underneath
+        org.junit.Assert.assertNull(app.caro.core.nav.RoadLevels.decide(route, 200.0, listOf(flyover, below)))
+        org.junit.Assert.assertNull(app.caro.core.nav.RoadLevels.decide(route, 200.0, listOf(flyover)))   // river bridge, nothing else
+    }
+}
+
+class LevelAlertTests {
+    @org.junit.Test
+    fun plannerAnnouncesStayLowBeforeTheFlyover() {
+        val n = 41
+        val pts = (0 until n).map { if (it <= 30) Fixtures.offset(Fixtures.KL, it * 50.0, 0.0) else Fixtures.offset(Fixtures.KL, 1500.0, (it - 30) * 50.0) }
+        val steps = listOf(Fixtures.Step(0, "depart", null, "Jalan A"), Fixtures.Step(30, "turn", "left", "Jalan B"), Fixtures.Step(40, "arrive", null, "Jalan B"))
+        val r = app.caro.core.osrm.OsrmParser.parseRoutes(Fixtures.osrmJson(pts, (0 until n).map { 100L + it }, List(n - 1) { 15.0 }, setOf(30), steps), "t").single()
+        val tracker = app.caro.core.nav.RouteTracker(r, null); val planner = app.caro.core.nav.AlertPlanner(r, null)
+        val at = 1500.0
+        org.junit.Assert.assertTrue(planner.levelChecksDue(800.0, 0).any { kotlin.math.abs(it - at) < 5 })
+        val due = planner.levelChecksDue(800.0, 0).first { kotlin.math.abs(it - at) < 5 }
+        // Map: the road we take (ground) goes north; a flyover starts 50 m in, 15 m to the east.
+        val ground = app.caro.core.nav.RoadPiece(0, (0..10).map { Fixtures.offset(Fixtures.KL, 1500.0, it * 50.0) })
+        val flyover = app.caro.core.nav.RoadPiece(1, (1..10).map { Fixtures.offset(Fixtures.KL, 1515.0, it * 50.0) })
+        org.junit.Assert.assertEquals(app.caro.core.nav.LevelHint.STAY_LOW, planner.checkLevel(due, listOf(ground, flyover), 0))
+        val texts = ArrayList<String>(); var t = 0L
+        for (x in 0..1500 step 20) {
+            val st = tracker.update(app.caro.core.nav.Fix(t, Fixtures.offset(Fixtures.KL, x.toDouble(), 0.0), 5.0, 14.0, 90.0)); t += 1400
+            planner.alerts(st).forEach { texts += it.text }
+        }
+        org.junit.Assert.assertTrue(texts.toString(), texts.any { "lower road" in it } && texts.any { it.startsWith("Stay low") })
+    }
+}

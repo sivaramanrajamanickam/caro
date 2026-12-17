@@ -78,6 +78,12 @@ class NavigationController(
     private val buffer = ArrayList<GpsFixEntity>()
     private var recheckJob: Job? = null
     private var bannerJob: Job? = null
+
+    /**
+     * Set by the map screen: roads from the loaded map tiles inside a box (south, west, north, east),
+     * with their flyover/underpass level. Used to tell the driver "stay low" or "go up the flyover".
+     */
+    @Volatile var levelProbe: ((Double, Double, Double, Double) -> List<app.caro.core.nav.RoadPiece>)? = null
     private var lastPos: LatLng? = null
 
     data class Leg(val chosen: RankedRoute, val all: List<RankedRoute>, val destination: LatLng, val name: String)
@@ -160,6 +166,16 @@ class NavigationController(
         }
     }
 
+    /** Look ahead in the map tiles at the next junctions/splits for flyovers and underpasses (cheap: a few per route). */
+    private fun probeLevels(alongM: Double, nowMs: Long) {
+        val p = planner ?: return; val probe = levelProbe ?: return
+        for (at in p.levelChecksDue(alongM, nowMs).take(2)) {
+            val box = p.levelArea(at)
+            val pieces = runCatching { probe(box.south, box.west, box.north, box.east) }.getOrDefault(emptyList())
+            p.checkLevel(at, pieces, nowMs)
+        }
+    }
+
     private fun handleFix(fix: Fix) {
         val id = journeyId ?: return
         buffer += GpsFixEntity(journeyId = id, timeMs = fix.timeMs, lat = fix.position.lat, lon = fix.position.lon,
@@ -181,6 +197,7 @@ class NavigationController(
         val state = t.update(fix)
         _ui.update { it.copy(nav = state, lastFix = fix, recordedKm = it.recordedKm + km) }
 
+        runCatching { probeLevels(state.distanceAlongM, fix.timeMs) }
         scope.launch {
             val s = settings.current()
             planner?.alerts(state)?.filter {
