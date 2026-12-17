@@ -36,6 +36,7 @@ class AppContainer(ctx: Context) {
     val weather = WeatherClient { server }
     val supabase = SupabaseClient { server }
     val places = app.caro.engine.OfflinePlaces(ctx)
+    val offlineMaps = app.caro.engine.OfflineMaps(ctx)
 
     /** Place search: online (Photon) + the optional offline Overture file, merged and ranked together. */
     suspend fun searchPlaces(q: String, near: app.caro.core.geo.LatLng?): List<app.caro.net.PlaceResult> = kotlinx.coroutines.coroutineScope {

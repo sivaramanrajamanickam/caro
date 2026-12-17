@@ -62,6 +62,8 @@ fun HomeScreen(vm: MainViewModel) {
     var following by remember { mutableStateOf(true) }
     var viewMode by remember { mutableStateOf(ViewMode.DRIVE_3D) }     // used while driving
     var browseView by remember { mutableStateOf<ViewMode?>(null) }     // null = free map while browsing
+    val inPip by app.caro.MainActivity.inPip.collectAsState()
+    val ctx = androidx.compose.ui.platform.LocalContext.current
     var centredOnce by remember { mutableStateOf(false) }
     val styleUrl = settings?.server?.tileStyleUrl ?: app.caro.data.ServerConfig.DEFAULT_TILES
 
@@ -105,7 +107,8 @@ fun HomeScreen(vm: MainViewModel) {
             NavOverlay(drive, following, viewMode,
                 onToggleView = { viewMode = viewMode.next(); map?.follow(viewMode); following = true },
                 onRecenter = { map?.follow(viewMode); following = true },
-                onEnd = vm::endDrive, onAccept = { vm.c.navigation.acceptSuggestion() }, onDecline = { vm.c.navigation.declineSuggestion() })
+                onEnd = vm::endDrive, onAccept = { vm.c.navigation.acceptSuggestion() }, onDecline = { vm.c.navigation.declineSuggestion() },
+                inPip = inPip, onPip = (ctx as? app.caro.MainActivity)?.let { a -> { a.enterPip() } })
             return@Box
         }
 

@@ -1,5 +1,10 @@
 package app.caro.ui
 
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.material.icons.filled.Delete
 import android.app.DatePickerDialog
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Arrangement
@@ -56,6 +61,13 @@ fun SettingsScreen(vm: MainViewModel, onBack: () -> Unit) {
                 }
             }
 
+            Text("Screen rotation", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 6.dp))
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf("auto" to "Auto (phone setting)", "portrait" to "Upright", "landscape" to "Sideways").forEach { (k, l) ->
+                    androidx.compose.material3.FilterChip(selected = s.orientation == k, onClick = { vm.setDisplay(k, s.pipAuto) }, label = { Text(l) })
+                }
+            }
+            Toggle("Small floating window (picture-in-picture) when you leave CARO while navigating", s.pipAuto) { vm.setDisplay(s.orientation, it) }
             Toggle("Show the \"what if I average … km/h\" tool on the route list", s.whatIfEnabled) { vm.setWhatIf(it, s.whatIfKmh) }
 
             Section("Better place search (optional)")
@@ -76,6 +88,27 @@ fun SettingsScreen(vm: MainViewModel, onBack: () -> Unit) {
                     ps.message?.let { append(" · $it") }
                 }, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(vertical = 4.dp))
                 TextButton(onClick = vm::updatePlacesNow, enabled = !ps.busy) { Text(if (ps.installed) "Check for update now" else "Download now") }
+            }
+
+            Section("Offline maps")
+            val maps by vm.savedMaps.collectAsState()
+            LaunchedEffect(Unit) { vm.refreshSavedMaps() }
+            Text("Download a trip's map from the route list (\"Save map for no signal\"). It covers the route and 5 km around it, so the map and turn-by-turn " +
+                "keep working without signal. Maps not marked Keep are deleted when the trip ends. Finding a new route still needs internet.",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (maps.isEmpty()) Text("No offline maps saved.", style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(vertical = 6.dp))
+            maps.forEach { m ->
+                Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(m.name, style = MaterialTheme.typography.bodyMedium, maxLines = 1)
+                        Text("${"%.0f".format(m.sizeBytes / 1_048_576.0)} MB" + (if (!m.complete) " · incomplete" else "") +
+                            (if (m.createdMs > 0) " · " + java.text.SimpleDateFormat("d MMM", java.util.Locale.getDefault()).format(java.util.Date(m.createdMs)) else ""),
+                            style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Text("Keep", style = MaterialTheme.typography.labelMedium); Spacer(Modifier.width(4.dp))
+                    Switch(m.keep, { vm.keepSavedMap(m.id, it) })
+                    IconButton(onClick = { vm.deleteSavedMap(m.id) }) { Icon(Icons.Filled.Delete, "Delete offline map") }
+                }
             }
 
             Section("Voice & alerts")

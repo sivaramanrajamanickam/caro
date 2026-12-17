@@ -1,5 +1,9 @@
 package app.caro.ui
 
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Checkbox
+import androidx.compose.material.icons.filled.CloudDone
+import androidx.compose.material.icons.filled.CloudDownload
 import android.app.TimePickerDialog
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.BorderStroke
@@ -155,6 +159,7 @@ fun RouteSheet(vm: MainViewModel, plan: PlanUi, mode: RouteMode, prefs: Personal
                     }, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(8.dp))
                 }
             }
+            if (ranked.isNotEmpty() && !plan.loading) OfflineMapRow(vm)
             Button(onClick = vm::startNavigation, enabled = ranked.isNotEmpty() && !plan.loading,
                 modifier = Modifier.fillMaxWidth().padding(16.dp).height(54.dp), shape = RoundedCornerShape(16.dp)) {
                 Icon(Icons.Filled.Navigation, null); Spacer(Modifier.width(8.dp))
@@ -325,5 +330,51 @@ private fun SegmentTable(r: RankedRoute) {
         }
         Text("Each segment is predicted for the time you'll reach it, using your past drives, shared data (when connected), live reports and weather.",
             style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 6.dp))
+    }
+}
+
+/** "Save map for no signal": downloads the route plus 5 km around it. */
+@Composable
+private fun OfflineMapRow(vm: MainViewModel) {
+    val st by vm.offlineMap.collectAsState()
+    var keep by remember { mutableStateOf(false) }
+    Surface(color = MaterialTheme.colorScheme.surfaceVariant, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 8.dp)) {
+        Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+            when (val s = st) {
+                is app.caro.engine.OfflineDownload.Running -> {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Filled.CloudDownload, null, tint = MaterialTheme.colorScheme.primary); Spacer(Modifier.width(8.dp))
+                        Text("Saving offline map… ${s.percent}% (${"%.0f".format(s.mb)} MB)", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                        TextButton(onClick = vm::cancelOfflineMap) { Text("Cancel") }
+                    }
+                    LinearProgressIndicator(progress = { s.percent / 100f }, modifier = Modifier.fillMaxWidth().padding(top = 4.dp))
+                }
+                is app.caro.engine.OfflineDownload.Done -> Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Filled.CloudDone, null, tint = Good); Spacer(Modifier.width(8.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("Offline map ready (${"%.0f".format(s.mb)} MB)", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                        Text(if (s.keep) "Kept for future trips" else "Deleted after this trip", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Text("Keep", style = MaterialTheme.typography.labelMedium); Spacer(Modifier.width(4.dp))
+                    Switch(checked = s.keep, onCheckedChange = { vm.keepSavedMap(s.id, it) })
+                }
+                else -> {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Filled.CloudDownload, null, tint = MaterialTheme.colorScheme.primary); Spacer(Modifier.width(8.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text("Save map for no signal", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                            Text("Route + 5 km around it, about ${"%.0f".format(vm.offlineEstimateMb().coerceAtLeast(1.0))} MB", style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        FilledTonalButton(onClick = { vm.downloadOfflineMap(keep) }) { Text("Download") }
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = keep, onCheckedChange = { keep = it })
+                        Text("Keep after the trip (otherwise deleted to save space)", style = MaterialTheme.typography.labelSmall)
+                    }
+                    (s as? app.caro.engine.OfflineDownload.Failed)?.let { Text(it.message, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall) }
+                }
+            }
+        }
     }
 }

@@ -234,6 +234,40 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    // ---------- offline maps (route + 5 km around it) ----------
+
+    val offlineMap = c.offlineMaps.state
+    private val _savedMaps = MutableStateFlow<List<app.caro.engine.SavedMap>>(emptyList()); val savedMaps = _savedMaps.asStateFlow()
+
+    /** Every chosen leg of the current plan, joined. */
+    private fun planGeometry(p: PlanUi = _plan.value): List<LatLng> = p.legs.flatMapIndexed { k, leg ->
+        leg.ranked.getOrNull(p.selectedPerLeg.getOrElse(k) { 0 })?.evaluation?.route?.geometry.orEmpty()
+    }
+    fun offlineEstimateMb(): Double = runCatching { c.offlineMaps.estimateMb(planGeometry()) }.getOrDefault(0.0)
+    fun downloadOfflineMap(keep: Boolean) {
+        val geo = planGeometry(); if (geo.isEmpty()) return
+        val name = _plan.value.destination?.name?.ifBlank { null } ?: "Trip"
+        c.offlineMaps.download(geo, "To $name", c.server.tileStyleUrl, keep)
+    }
+    fun cancelOfflineMap() = c.offlineMaps.cancel()
+    fun refreshSavedMaps() = viewModelScope.launch { _savedMaps.value = runCatching { c.offlineMaps.list() }.getOrDefault(emptyList()) }
+    fun deleteSavedMap(id: Long) = viewModelScope.launch { c.offlineMaps.delete(id); _savedMaps.value = c.offlineMaps.list() }
+    fun keepSavedMap(id: Long, keep: Boolean) = viewModelScope.launch { c.offlineMaps.setKeep(id, keep); _savedMaps.value = c.offlineMaps.list() }
+
+    init {
+        // When a trip ends (by the End button or on arrival), delete offline maps the user didn't keep.
+        viewModelScope.launch {
+            var was = drive.value.mode
+            drive.collect { d ->
+                if (was != app.caro.engine.DriveMode.IDLE && d.mode == app.caro.engine.DriveMode.IDLE) {
+                    val n = runCatching { c.offlineMaps.cleanUpAfterTrip() }.getOrDefault(0)
+                    if (n > 0) _toast.value = "Trip's offline map deleted to free space. Tick \"Keep\" next time to save it."
+                }
+                was = d.mode
+            }
+        }
+    }
+
     fun endDrive() { c.navigation.finish(); startBrowsingLocation(); _toast.value = "Trip saved. CARO will learn from it shortly." }
 
     // ---------- favourites ----------
@@ -258,6 +292,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun setConsent(v: Boolean) = viewModelScope.launch { c.settings.setConsent(v); c.settings.ensureDriverId() }
     fun setShare(v: Boolean) = viewModelScope.launch { c.settings.setShare(v) }
     fun setVoice(v: Boolean) = viewModelScope.launch { c.settings.setVoice(v) }
+    fun setDisplay(orientation: String, pipAuto: Boolean) = viewModelScope.launch { c.settings.setDisplay(orientation, pipAuto) }
     val placesStatus get() = c.places.status
     fun setPlaces(on: Boolean, wifiOnly: Boolean, months: Int) = viewModelScope.launch {
         c.settings.setPlaces(on, wifiOnly, months)

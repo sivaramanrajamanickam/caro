@@ -26,6 +26,7 @@ import androidx.compose.material.icons.filled.ForkLeft
 import androidx.compose.material.icons.filled.ForkRight
 import androidx.compose.material.icons.filled.Merge
 import androidx.compose.material.icons.filled.MyLocation
+import androidx.compose.material.icons.filled.PictureInPictureAlt
 import androidx.compose.material.icons.filled.RampLeft
 import androidx.compose.material.icons.filled.RampRight
 import androidx.compose.material.icons.filled.RoundaboutLeft
@@ -104,9 +105,14 @@ private fun LaneRow(lanes: List<Lane>) {
 }
 
 @Composable
-fun NavOverlay(d: DriveUi, following: Boolean, viewMode: ViewMode, onToggleView: () -> Unit, onRecenter: () -> Unit, onEnd: () -> Unit, onAccept: () -> Unit, onDecline: () -> Unit) {
-    Box(Modifier.fillMaxSize()) {
-        Column(Modifier.statusBarsPadding().padding(10.dp).fillMaxWidth()) {
+fun NavOverlay(d: DriveUi, following: Boolean, viewMode: ViewMode, onToggleView: () -> Unit, onRecenter: () -> Unit, onEnd: () -> Unit, onAccept: () -> Unit, onDecline: () -> Unit,
+               inPip: Boolean = false, onPip: (() -> Unit)? = null) {
+    if (inPip) { PipOverlay(d); return }
+    androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxSize()) {
+        // Sideways: keep the instruction card on the left so the road ahead stays visible.
+        val wide = maxWidth > maxHeight && maxWidth > 560.dp
+        val cardWidth = if (wide) Modifier.width(minOf(maxWidth * 0.48f, 460.dp)) else Modifier.fillMaxWidth()
+        Column(Modifier.statusBarsPadding().padding(10.dp).then(cardWidth)) {
             if (d.mode == DriveMode.NAVIGATING) {
                 val nav = d.nav
                 Surface(color = BrandDark, shape = RoundedCornerShape(22.dp), shadowElevation = 8.dp, modifier = Modifier.fillMaxWidth()) {
@@ -177,8 +183,10 @@ fun NavOverlay(d: DriveUi, following: Boolean, viewMode: ViewMode, onToggleView:
             }
         }
 
-        Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth()) {
+        Column(Modifier.align(if (wide) Alignment.BottomEnd else Alignment.BottomCenter).then(if (wide) Modifier.width(minOf(maxWidth * 0.5f, 480.dp)) else Modifier.fillMaxWidth())) {
             Row(Modifier.align(Alignment.End).padding(14.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                // Small floating window, so you can use WhatsApp/music and still see the next turn.
+                if (onPip != null) SmallFloatingActionButton(onClick = onPip) { Icon(Icons.Filled.PictureInPictureAlt, "Small floating window", tint = BrandDark) }
                 if (!following) SmallFloatingActionButton(onClick = onRecenter) { Icon(Icons.Filled.MyLocation, "Re-centre") }
                 // Cycle the view: 3D driving view -> flat heading-up -> north-up.
                 SmallFloatingActionButton(onClick = onToggleView) { Text(viewMode.label, fontWeight = FontWeight.Bold, color = BrandDark) }
@@ -212,6 +220,35 @@ fun NavOverlay(d: DriveUi, following: Boolean, viewMode: ViewMode, onToggleView:
                         Button(onClick = onEnd, colors = ButtonDefaults.buttonColors(containerColor = Bad), shape = RoundedCornerShape(14.dp)) { Text(if (d.mode == DriveMode.RECORDING) "Stop" else "End") }
                     }
                     d.lastCheckSummary?.let { Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp)) }
+                }
+            }
+        }
+    }
+}
+
+/** Tiny layout for the floating window: next turn, distance and time left only. */
+@Composable
+private fun PipOverlay(d: DriveUi) {
+    val nav = d.nav
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+        Surface(color = if (d.mode == DriveMode.RECORDING) Color(0xFF8E24AA) else BrandDark, shape = RoundedCornerShape(bottomStart = 14.dp, bottomEnd = 14.dp),
+            modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                if (d.mode == DriveMode.NAVIGATING) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(maneuverIcon(nav?.nextManeuver), null, tint = Color.White, modifier = Modifier.size(36.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(nav?.let { Instructions.distance(it.distanceToManeuverM) } ?: "GPS…", color = Color.White,
+                            style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, maxLines = 1)
+                    }
+                    d.banner?.takeIf { it.kind == AlertKind.LANE }?.let {
+                        Text(it.text, color = Color(0xFFB2DFDB), style = MaterialTheme.typography.labelSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    }
+                    val remaining = nav?.remainingS ?: d.route?.predictedS ?: 0.0
+                    Text(mins(remaining), color = Color(0xFFDCE7FF), style = MaterialTheme.typography.labelMedium)
+                } else {
+                    Text("Recording", color = Color.White, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                    Text("${"%.1f".format(d.recordedKm)} km", color = Color.White, style = MaterialTheme.typography.labelMedium)
                 }
             }
         }

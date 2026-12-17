@@ -9,6 +9,8 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.launch
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
@@ -67,6 +69,38 @@ import app.caro.ui.SettingsScreen
 class MainActivity : ComponentActivity() {
     private val vm: MainViewModel by viewModels()
 
+    companion object {
+        /** True while CARO is shown as a small floating window. */
+        val inPip = kotlinx.coroutines.flow.MutableStateFlow(false)
+    }
+
+    private fun pipParams(auto: Boolean): android.app.PictureInPictureParams? {
+        if (android.os.Build.VERSION.SDK_INT < 26) return null
+        val b = android.app.PictureInPictureParams.Builder().setAspectRatio(android.util.Rational(3, 4))
+        if (android.os.Build.VERSION.SDK_INT >= 31) b.setAutoEnterEnabled(auto).setSeamlessResizeEnabled(false)
+        return b.build()
+    }
+
+    private fun pipAllowed() = vm.drive.value.mode != DriveMode.IDLE && vm.settings.value?.pipAuto != false &&
+        packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
+
+    /** Enter the floating window now (button in the drive screen). */
+    fun enterPip() {
+        if (android.os.Build.VERSION.SDK_INT >= 26 && packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE))
+            runCatching { enterPictureInPictureMode(pipParams(pipAllowed())!!) }
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        // Android 12+ enters automatically (setAutoEnterEnabled); older versions need this.
+        if (android.os.Build.VERSION.SDK_INT in 26..30 && pipAllowed()) runCatching { enterPictureInPictureMode(pipParams(false)!!) }
+    }
+
+    override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: android.content.res.Configuration) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        inPip.value = isInPictureInPictureMode
+    }
+
     override fun onNewIntent(intent: android.content.Intent) {
         super.onNewIntent(intent); setIntent(intent); handleIntent(intent)
     }
@@ -84,6 +118,18 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         handleIntent(intent)
+        // Screen rotation setting + keep auto-PiP in step with driving (Android 12+).
+        lifecycleScope.launch {
+            kotlinx.coroutines.flow.combine(vm.settings, vm.drive) { st, d -> st to d.mode }.collect { (st, mode) ->
+                requestedOrientation = when (st?.orientation) {
+                    "portrait" -> android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+                    "landscape" -> android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                    else -> android.content.pm.ActivityInfo.SCREEN_ORIENTATION_FULL_USER   // follows the phone's auto-rotate / lock
+                }
+                if (android.os.Build.VERSION.SDK_INT >= 31 && packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE))
+                    runCatching { setPictureInPictureParams(pipParams(mode != DriveMode.IDLE && st?.pipAuto != false)!!) }
+            }
+        }
         setContent { val st by vm.settings.collectAsState(); CaroTheme(st?.theme ?: "auto") { Root(vm) } }
     }
 

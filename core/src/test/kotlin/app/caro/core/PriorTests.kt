@@ -142,3 +142,23 @@ class LaneAdviceTests {
         org.junit.Assert.assertEquals(lane.toString(), 1, lane.size)
     }
 }
+
+class CorridorTests {
+    @org.junit.Test
+    fun corridorCoversRouteWithFiveKmMargin() {
+        // Ipoh -> Tapah-ish diagonal, ~60 km.
+        val route = (0..60).map { app.caro.core.geo.LatLng(4.6 - it * 0.0045, 101.08 + it * 0.0010) }
+        val boxes = app.caro.core.geo.RouteCorridor.boxes(route)
+        org.junit.Assert.assertTrue(boxes.size in 3..20)
+        // Every route point, and a point 4.5 km east of each, is inside some box.
+        for (p in route) {
+            val east = app.caro.core.geo.LatLng(p.lat, p.lon + 4_500 / 111_000.0)
+            org.junit.Assert.assertTrue(boxes.any { it.contains(p) })
+            org.junit.Assert.assertTrue(boxes.any { it.contains(east) })
+        }
+        // A point 12 km away is not.
+        org.junit.Assert.assertFalse(boxes.any { it.contains(app.caro.core.geo.LatLng(4.4, 101.08 + 0.2)) })
+        val tiles = app.caro.core.geo.RouteCorridor.tileEstimate(boxes, 5, 14)
+        org.junit.Assert.assertTrue("tiles=$tiles", tiles in 50..3000)
+    }
+}

@@ -185,3 +185,8 @@ SQLite file: `places` (name, category id, short address, lat, lon) + contentless
 is the name with Malaysian short forms expanded. ~75 MB, ~33 MB gzipped, published as release asset `places-latest`.
 The app (optional, Settings) downloads it with WorkManager (Wi-Fi only by default), verifies it, swaps it in, and
 `AppContainer.searchPlaces` merges it with Photon results ranked by `MalaysianQuery.rank`.
+
+## Display and offline maps (2026-12-17)
+- Rotation: Settings > Appearance > Screen rotation (Auto follows the phone's auto-rotate/lock, Upright, Sideways). Sideways nav puts the instruction card left and the trip bar right.
+- Picture-in-picture: button in the drive screen, plus automatic when leaving the app while driving (toggle in Settings). PiP shows only next turn, distance, lane hint and time left.
+- Offline maps: `engine/OfflineMaps.kt` uses MapLibre offline regions. Area = `core/geo/RouteCorridor` boxes (route + 5 km, one box per 4 km of road), zoom 6–14 (13 for trips over 450 km; OpenFreeMap tiles end at 14). Metadata JSON {name, created, keep}. Non-kept regions are deleted when a drive ends. Rerouting still needs internet; guidance on the current route works offline.
