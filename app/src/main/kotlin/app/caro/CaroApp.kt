@@ -70,6 +70,7 @@ class CaroApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        app.caro.engine.CrashLog.install(this)
         MapLibre.getInstance(this)
         container = AppContainer(this)
         app.caro.engine.LearnWorker.enqueue(this)   // pick up any trip left unprocessed

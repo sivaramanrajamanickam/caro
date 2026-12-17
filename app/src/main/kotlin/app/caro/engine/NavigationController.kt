@@ -142,11 +142,25 @@ class NavigationController(
         TrackingService.start(ctx, recordOnly = true)
     }
 
+    private val lowRam: Boolean = run {
+        val am = ctx.getSystemService(Context.ACTIVITY_SERVICE) as android.app.ActivityManager
+        val mi = android.app.ActivityManager.MemoryInfo().also { am.getMemoryInfo(it) }
+        am.isLowRamDevice || mi.totalMem < 4L * 1024 * 1024 * 1024
+    }
+
     private fun activate(e: RouteEvaluation) {
         tracker = RouteTracker(e.route, e); planner = AlertPlanner(e.route, e); scheduler = RecheckScheduler(e.route)
     }
 
     fun onFix(fix: Fix) {
+        // A bad fix or a bug in one update must never end the drive.
+        try { handleFix(fix) } catch (e: Throwable) {
+            if (e is OutOfMemoryError) System.gc()
+            _ui.update { it.copy(lastCheckSummary = "Skipped a GPS update (${e.javaClass.simpleName})") }
+        }
+    }
+
+    private fun handleFix(fix: Fix) {
         val id = journeyId ?: return
         buffer += GpsFixEntity(journeyId = id, timeMs = fix.timeMs, lat = fix.position.lat, lon = fix.position.lon,
             accuracyM = fix.accuracyM.toFloat(), speedMps = fix.speedMps?.toFloat(), bearingDeg = fix.bearingDeg?.toFloat())
@@ -155,7 +169,15 @@ class NavigationController(
         if (fix.accuracyM < 40) lastPos = fix.position
 
         val t = tracker
-        if (t == null) { _ui.update { it.copy(lastFix = fix, recordedKm = it.recordedKm + km) }; return }
+        if (t == null) {
+            // Recording only: still don't let an impossible GPS jump move the car on screen.
+            val prev = _ui.value.lastFix
+            val dt = prev?.let { ((fix.timeMs - it.timeMs) / 1000.0).coerceIn(0.2, 30.0) } ?: 1.0
+            val ok = prev == null || (fix.accuracyM <= 60 && Geo.distanceM(prev.position, fix.position) <=
+                (maxOf(prev.speedMps ?: 0.0, fix.speedMps ?: 0.0) + 4.0) * dt * 1.5 + minOf(fix.accuracyM, 30.0) + 10.0)
+            if (ok) _ui.update { it.copy(lastFix = fix, recordedKm = it.recordedKm + km) }
+            return
+        }
         val state = t.update(fix)
         _ui.update { it.copy(nav = state, lastFix = fix, recordedKm = it.recordedKm + km) }
 
@@ -195,7 +217,9 @@ class NavigationController(
         recheckJob = scope.launch {
             try {
                 val s = settings.current()
-                val plan = routing.plan(fix.position, dest, System.currentTimeMillis(), s.mode, s.prefs, driverHash(settings.ensureDriverId()), s.calibration.ratio)
+                // While driving, keep the check light (the 3D map is already using memory): 3 candidates on low-RAM phones.
+                val wanted = if (lowRam) 3 else routing.candidatesPerCheck
+                val plan = routing.plan(fix.position, dest, System.currentTimeMillis(), s.mode, s.prefs, driverHash(settings.ensureDriverId()), s.calibration.ratio, wanted)
                 val best = plan.ranked.firstOrNull() ?: return@launch
                 val now = java.time.LocalTime.now().withNano(0).withSecond(0)
                 if (forced) {
@@ -216,8 +240,12 @@ class NavigationController(
                         lastCheckSummary = "Checked ${plan.ranked.size} routes at $now: " + if (sug != null) "a faster one is available" else "current route is still best") }
                     if (sug != null) speak(Alert("sug${fix.timeMs}", AlertKind.REROUTE, "Faster route found. ${sug.reason}."))
                 }
-            } catch (e: Exception) {
-                _ui.update { it.copy(lastCheckSummary = "Route check failed (${e.message?.take(40)}); keeping current route") }
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e
+            } catch (e: Throwable) {
+                // Never let a failed re-check end the drive (no signal, server down, low memory): keep guiding on the current route.
+                if (e is OutOfMemoryError) System.gc()
+                val offline = e is java.io.IOException
+                _ui.update { it.copy(lastCheckSummary = if (offline) "No internet: can't re-route right now, keep following the map" else "Route check failed (${e.javaClass.simpleName}); keeping current route") }
             } finally {
                 _ui.update { it.copy(rechecking = false) }
             }

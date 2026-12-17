@@ -166,7 +166,7 @@ class CaroMapController(private val map: MapLibreMap, private val style: Style, 
         style.getSourceAs<GeoJsonSource>(SRC_SEL)?.setGeoJson(FeatureCollection.fromFeatures(sel?.let { segmentFeatures(it) } ?: emptyList()))
     }
 
-    fun showActive(route: app.caro.core.score.RouteEvaluation?) {
+    fun showActive(route: app.caro.core.score.RouteEvaluation?) = runCatching {
         style.getSourceAs<GeoJsonSource>(SRC_ALT)?.setGeoJson(FeatureCollection.fromFeatures(emptyList()))
         style.getSourceAs<GeoJsonSource>(SRC_SEL)?.setGeoJson(FeatureCollection.fromFeatures(route?.let { segmentFeatures(it) } ?: emptyList()))
     }
@@ -175,8 +175,12 @@ class CaroMapController(private val map: MapLibreMap, private val style: Style, 
 
     private fun segmentFeatures(e: app.caro.core.score.RouteEvaluation): List<Feature> {
         val g = e.route.geometry
-        return e.segments.map { s ->
-            val pts = g.subList(s.segment.startIndex, (s.segment.endIndex + 1).coerceAtMost(g.size)).map { Point.fromLngLat(it.lon, it.lat) }
+        if (g.size < 2) return emptyList()
+        return e.segments.mapNotNull { s ->
+            val from = s.segment.startIndex.coerceIn(0, g.size - 1)
+            val to = (s.segment.endIndex + 1).coerceIn(from + 1, g.size)
+            val pts = g.subList(from, to).map { Point.fromLngLat(it.lon, it.lat) }
+            if (pts.isEmpty()) return@mapNotNull null
             Feature.fromGeometry(LineString.fromLngLats(if (pts.size >= 2) pts else listOf(pts.first(), pts.first())))
                 .also { it.addStringProperty("c", congestionColor(s.prediction.congestion)) }
         }

@@ -213,8 +213,27 @@ class CoreTests {
         assertEquals(500.0, s1.distanceAlongM, 5.0)
         assertFalse(s1.offRoute)
         var s = s1
-        repeat(3) { s = t.update(Fix(1000L * (it + 1), offset(Fixtures.KL, 600.0, 300.0), 5.0, 12.0, 0.0)) }
+        // Driver really turns off (north) at 12 m/s: confirmed only after several consistent fixes over 5+ s.
+        val states = (1..9).map { k -> t.update(Fix(1000L * k, offset(Fixtures.KL, 505.0, 8.0 + 12.0 * k), 5.0, 12.0, 0.0)).also { s = it } }
+        assertFalse(states[2].offRoute)
         assertTrue(s.offRoute)
+    }
+
+    @Test fun trackerIgnoresImpossibleGpsJumpsAndHoldsWhenStopped() {
+        val r = Fixtures.straightRoute()
+        val t = RouteTracker(r, null)
+        t.update(Fix(0, offset(Fixtures.KL, 500.0, 5.0), 5.0, 10.0, 90.0))
+        // 1 s later GPS says 250 m sideways: impossible at 10 m/s -> ignored, car stays on the route and keeps moving.
+        val j = t.update(Fix(1000, offset(Fixtures.KL, 520.0, 250.0), 8.0, 10.0, 90.0))
+        assertFalse(j.offRoute)
+        assertEquals(1, t.rejectedFixes)
+        assertTrue(j.distanceAlongM in 500.0..520.0)
+        // Stopped at a light: GPS wanders 15 m around, the car doesn't move.
+        t.update(Fix(2000, offset(Fixtures.KL, 515.0, 4.0), 6.0, 0.0, null))
+        val held = (3..12).map { k -> t.update(Fix(1000L * k, offset(Fixtures.KL, 515.0 + (if (k % 2 == 0) 12.0 else -12.0), 4.0 + (k % 3) * 5.0), 12.0, 0.3, null)) }
+        val alongs = held.map { it.distanceAlongM }
+        assertTrue(alongs.toString(), alongs.max() - alongs.min() < 1.0)
+        assertTrue(held.none { it.offRoute })
     }
 
     @Test fun maneuverAlertsFireOnceFarMidNow() {

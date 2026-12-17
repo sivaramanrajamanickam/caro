@@ -39,22 +39,72 @@ class RouteTracker(val route: CandidateRoute, private val evaluation: RouteEvalu
     private val line = route.line
     private var lastIndex = 0
     private var lastAlong = 0.0
-    private var offCount = 0
     private var lastSpeed = 0.0
+    private var lastFixMs = 0L
+    private var lastGood: LatLng? = null
+    private var offStreak = ArrayList<Pair<Long, Double>>()   // (time, offset) of consecutive off-route fixes
+    private var confirmedOff = false
+    /** Fixes ignored as physically impossible (for diagnostics / tests). */
+    var rejectedFixes = 0
+        private set
 
+    /**
+     * GPS safeguards, so the car never "flies" off the road:
+     *  1. A fix further from the last good one than the car could possibly have moved (from its speed and the time
+     *     since) or with poor accuracy is ignored. The car keeps moving along the route at its last speed instead
+     *     (dead reckoning), or stays put if it was stopped.
+     *  2. While stopped (traffic, lights) the position is held; GPS wander doesn't move the car.
+     *  3. The car is always drawn ON the route. It only leaves the route when the driver has really left it:
+     *     several consistent fixes, moving, getting further from the route, over at least ~5 seconds.
+     */
     fun update(fix: Fix): NavState {
+        val dt = if (lastFixMs == 0L) 1.0 else ((fix.timeMs - lastFixMs) / 1000.0).coerceIn(0.2, 30.0)
+        lastFixMs = fix.timeMs
+        val speedNow = fix.speedMps ?: lastSpeed
+        val maxMoveM = (maxOf(lastSpeed, speedNow) + 4.0) * dt * 1.5 + minOf(fix.accuracyM, 30.0) + 10.0
+        val jumpM = lastGood?.let { Geo.distanceM(it, fix.position) } ?: 0.0
+        val plausible = fix.accuracyM <= 60.0 && (lastGood == null || jumpM <= maxMoveM)
+
+        if (!plausible) {
+            rejectedFixes++
+            // Dead reckoning along the route at the last known speed (but never more than 150 m on guesswork).
+            if (lastSpeed > 2.0 && !confirmedOff) lastAlong = minOf(line.lengthM, lastAlong + minOf(lastSpeed * dt * 0.9, 150.0))
+            return state(onRoute = !confirmedOff, fix = fix, snapPoint = null, snapBearing = null)
+        }
+        val firstFix = lastGood == null
+        lastGood = fix.position
+        fix.speedMps?.let { lastSpeed = it }
+        val stopped = speedNow < 1.2
+
         val window = 60  // vertices ahead to search: enough for a few hundred metres on urban roads
         val snap = line.snap(fix.position, (lastIndex - 3).coerceAtLeast(0), (lastIndex + window).coerceAtMost(line.points.size - 1))
-            ?: line.snap(fix.position)!!
-        val headingOk = fix.bearingDeg == null || (fix.speedMps ?: 0.0) < 3 || Geo.angleDiff(fix.bearingDeg, snap.bearingDeg) < 75
+            ?: line.snap(fix.position)
+            ?: return state(onRoute = true, fix = fix, snapPoint = null, snapBearing = null)
+        val headingOk = fix.bearingDeg == null || speedNow < 3 || Geo.angleDiff(fix.bearingDeg, snap.bearingDeg) < 75
         val tolerance = 35.0 + fix.accuracyM.coerceAtMost(40.0)
-        val onRoute = snap.offsetM <= tolerance && headingOk
-        offCount = if (onRoute) 0 else offCount + 1
-        if (onRoute && snap.distanceAlongM >= lastAlong - 25) {
-            lastAlong = maxOf(lastAlong, snap.distanceAlongM)
-            lastIndex = snap.index
+        val near = snap.offsetM <= tolerance && headingOk
+
+        if (near) {
+            offStreak.clear(); confirmedOff = false
+            // Forward only (small backward slack for GPS noise); hold still while stopped.
+            val advance = snap.distanceAlongM - lastAlong
+            if (firstFix || (!stopped && advance >= -25 && advance <= maxMoveM + 30)) {
+                lastAlong = maxOf(lastAlong, snap.distanceAlongM); lastIndex = snap.index
+            } else if (stopped && advance > fix.accuracyM + 15 && advance <= maxMoveM + 30) {
+                lastAlong = snap.distanceAlongM; lastIndex = snap.index   // crept forward in a jam
+            }
+        } else if (!stopped) {
+            offStreak += fix.timeMs to snap.offsetM
+            if (offStreak.size > 8) offStreak.removeAt(0)
+            val spanS = (offStreak.last().first - offStreak.first().first) / 1000.0
+            val growing = offStreak.size >= 3 && offStreak.last().second >= offStreak[offStreak.size - 3].second - 5
+            val clearlyAway = snap.offsetM > tolerance * 2
+            confirmedOff = offStreak.size >= (if (clearlyAway) 3 else 5) && spanS >= 5.0 && growing
         }
-        fix.speedMps?.let { lastSpeed = it }
+        return state(onRoute = !confirmedOff, fix = fix, snapPoint = null, snapBearing = null)
+    }
+
+    private fun state(onRoute: Boolean, fix: Fix, snapPoint: LatLng?, snapBearing: Double?): NavState {
         val along = lastAlong
         val idx = route.maneuvers.indexOfFirst { it.distanceAlongM > along + 5 }
         val next = route.maneuvers.getOrNull(idx)
@@ -70,13 +120,16 @@ class RouteTracker(val route: CandidateRoute, private val evaluation: RouteEvalu
             }
         } ?: (remainingM / 11.0)
         val road = route.segments.lastOrNull { it.startDistanceM <= along }?.roadName.orEmpty()
+        val onLine = line.pointAt(along)
+        val i = line.indexAt(along).coerceIn(0, maxOf(0, line.points.size - 2))
+        val lineBearing = if (line.points.size >= 2) Geo.bearingDeg(line.points[i], line.points[i + 1]) else (fix.bearingDeg ?: 0.0)
         return NavState(
-            snapped = if (onRoute) snap.point else fix.position,
-            bearingDeg = if (onRoute) snap.bearingDeg else (fix.bearingDeg ?: snap.bearingDeg),
+            snapped = if (onRoute) (snapPoint ?: onLine) else (lastGood ?: fix.position),
+            bearingDeg = if (onRoute) (snapBearing ?: lineBearing) else (fix.bearingDeg ?: lineBearing),
             distanceAlongM = along, remainingM = remainingM, remainingS = remainingS,
             nextManeuver = next, distanceToManeuverM = next?.let { it.distanceAlongM - along } ?: remainingM,
             thenManeuver = then, currentRoad = road,
-            offRoute = offCount >= 3,
+            offRoute = !onRoute,
             arrived = remainingM < 30 || (next?.type == ManeuverType.ARRIVE && next.distanceAlongM - along < 25),
             speedKmh = lastSpeed * 3.6,
         )

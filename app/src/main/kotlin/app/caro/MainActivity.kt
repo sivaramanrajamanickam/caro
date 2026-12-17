@@ -132,6 +132,21 @@ private fun Root(vm: MainViewModel) {
         return
     }
 
+    // If CARO crashed last time, offer to share the saved reason (stays on the phone otherwise).
+    var crash by remember { mutableStateOf(app.caro.engine.CrashLog.take(ctx)) }
+    crash?.let { text ->
+        androidx.compose.material3.AlertDialog(onDismissRequest = { crash = null },
+            title = { Text("CARO closed unexpectedly last time") },
+            text = { Text("Sorry about that. You can share the technical report so it can be fixed. It contains no location data.\n\n" + text.lineSequence().take(8).joinToString("\n"),
+                style = androidx.compose.material3.MaterialTheme.typography.bodySmall) },
+            confirmButton = { androidx.compose.material3.TextButton(onClick = {
+                ctx.startActivity(android.content.Intent.createChooser(android.content.Intent(android.content.Intent.ACTION_SEND).setType("text/plain")
+                    .putExtra(android.content.Intent.EXTRA_SUBJECT, "CARO crash report").putExtra(android.content.Intent.EXTRA_TEXT, text), "Share crash report"))
+                crash = null
+            }) { Text("Share report") } },
+            dismissButton = { androidx.compose.material3.TextButton(onClick = { crash = null }) { Text("Close") } })
+    }
+
     BackHandler(enabled = screen != Screen.HOME) { vm.go(Screen.HOME) }
     when (screen) {
         Screen.HOME -> HomeScreen(vm)
