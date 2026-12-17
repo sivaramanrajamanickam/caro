@@ -5,6 +5,7 @@ import android.content.Intent
 import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import app.caro.engine.DriveMode
 import app.caro.CaroApp
 import app.caro.core.geo.LatLng
 import app.caro.core.learn.DriverCalibration
@@ -259,7 +260,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             var was = drive.value.mode
             drive.collect { d ->
-                if (was != app.caro.engine.DriveMode.IDLE && d.mode == app.caro.engine.DriveMode.IDLE) {
+                if (was != DriveMode.IDLE && d.mode == DriveMode.IDLE) {
                     val n = runCatching { c.offlineMaps.cleanUpAfterTrip() }.getOrDefault(0)
                     if (n > 0) _toast.value = "Trip's offline map deleted to free space. Tick \"Keep\" next time to save it."
                 }
