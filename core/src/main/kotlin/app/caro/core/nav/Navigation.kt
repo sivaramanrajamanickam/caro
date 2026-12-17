@@ -150,6 +150,12 @@ class AlertPlanner(private val route: CandidateRoute, private val evaluation: Ro
 
     fun bendsAhead() = bends
 
+    /** Multi-lane road at this point? (fast road class; lane advice matters most there) */
+    private fun wideAt(alongM: Double): Boolean {
+        val seg = route.segments.lastOrNull { it.startDistanceM <= alongM - 1 } ?: route.segments.firstOrNull() ?: return false
+        return "motorway" in seg.classes || seg.baseSpeedKmh >= 50 || seg.endLanes >= 2
+    }
+
     fun alerts(state: NavState): List<Alert> {
         val out = ArrayList<Alert>()
         val v = (state.speedKmh / 3.6).coerceAtLeast(8.0)   // m/s, floor for slow city driving
@@ -170,6 +176,22 @@ class AlertPlanner(private val route: CandidateRoute, private val evaluation: Ro
             }
             // Lane changes need more time on fast roads: warn early as well.
             if (d in mid..far) Instructions.laneAdvice(m.lanes)?.let { fire(out, "lanefar$key", AlertKind.LANE, "Lane change ahead: ${it.replaceFirstChar { c -> c.lowercase() }}") }
+            // No lane data in the map: on wide roads, still tell the driver which side to be on, early enough
+            // (about 300 m, more at speed) and again by ~100 m, before the turn, ramp, fork or flyover split.
+            if (m.lanes.isEmpty() && wideAt(m.distanceAlongM)) Instructions.sideFor(m)?.let { side ->
+                val prepare = maxOf(300.0, v * 20); val last = maxOf(100.0, v * 7)
+                if (d in (prepare * 0.6)..prepare) fire(out, "lprep$key", AlertKind.LANE, "Move to the $side lane now: ${text.replaceFirstChar { it.lowercase() }} in ${Instructions.distance(d)}")
+                else if (d in (last * 0.5)..last && "lprep$key" !in fired) fire(out, "llast$key", AlertKind.LANE, "Keep $side: ${text.replaceFirstChar { it.lowercase() }}", urgent = true)
+            }
+        }
+        // Road splits with no turn instruction (flyover vs. road below, slip roads): say which side to keep.
+        for (sp in route.splits) {
+            val d = sp.distanceAlongM - state.distanceAlongM
+            if (d < 0 || !wideAt(sp.distanceAlongM)) continue
+            val prepare = maxOf(300.0, v * 18); val last = maxOf(100.0, v * 6)
+            val key = "${sp.distanceAlongM.toInt()}"
+            if (d in (prepare * 0.6)..prepare) fire(out, "split$key", AlertKind.LANE, "Road splits ahead (flyover or slip road): keep ${sp.keepSide} to stay on route")
+            else if (d in (last * 0.4)..last) fire(out, "splitnow$key", AlertKind.LANE, "Keep ${sp.keepSide}", urgent = true)
         }
         // Sharp bends that are not junction turns.
         for (b in bends) {

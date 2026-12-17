@@ -7,6 +7,7 @@ import app.caro.core.model.Lane
 import app.caro.core.model.Maneuver
 import app.caro.core.model.ManeuverType
 import app.caro.core.model.RoadSegment
+import app.caro.core.model.RoadSplit
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -91,6 +92,7 @@ object OsrmParser {
         // Concatenate per-leg annotations; consecutive legs share their joining coordinate.
         val nodes = ArrayList<Long>(); val dist = ArrayList<Double>(); val dur = ArrayList<Double>()
         val maneuvers = ArrayList<Maneuver>(); val intersections = ArrayList<Intersection>()
+        val splitPoints = ArrayList<Triple<LatLng, String, Double>>()
         val stepNames = ArrayList<Pair<LatLng, String>>()
         var along = 0.0
         legs.forEachIndexed { li, legEl ->
@@ -119,11 +121,24 @@ object OsrmParser {
                     destinations = st.s("destinations"), distanceAlongM = along, lanes = firstLanes,
                 )
                 stepNames += loc to name
-                ints.forEach { iEl ->
+                ints.forEachIndexed { k, iEl ->
                     val io = iEl.jsonObject
-                    val iloc = io["location"]?.jsonArray?.toLatLng() ?: return@forEach
+                    val iloc = io["location"]?.jsonArray?.toLatLng() ?: return@forEachIndexed
                     val classes = io["classes"]?.jsonArray?.map { it.jsonPrimitive.content }?.toSet() ?: emptySet()
-                    intersections += Intersection(iloc, io["bearings"]?.jsonArray?.size ?: 0, classes, lanesOf(io))
+                    val bearings = io["bearings"]?.jsonArray?.mapNotNull { it.jsonPrimitive.intOrNull } ?: emptyList()
+                    intersections += Intersection(iloc, bearings.size, classes, lanesOf(io))
+                    // Silent split: another enterable branch within 35 degrees of the way we go, at a point with no instruction.
+                    if (k > 0 || type == ManeuverType.CONTINUE || type == ManeuverType.NEW_NAME) {
+                        val out = io["out"]?.jsonPrimitive?.intOrNull; val inn = io["in"]?.jsonPrimitive?.intOrNull
+                        val entry = io["entry"]?.jsonArray?.map { it.jsonPrimitive.content == "true" } ?: emptyList()
+                        if (out != null && out in bearings.indices) {
+                            val ob = bearings[out].toDouble()
+                            val other = bearings.indices.filter { it != out && it != inn && entry.getOrElse(it) { false } }
+                                .map { Geo.turnDeg(ob, bearings[it].toDouble()) }.filter { kotlin.math.abs(it) <= 35.0 }
+                                .minByOrNull { kotlin.math.abs(it) }
+                            if (other != null) splitPoints += Triple(iloc, if (other < 0) "right" else "left", kotlin.math.abs(other))
+                        }
+                    }
                 }
                 along += st.d("distance") ?: 0.0
             }
@@ -202,6 +217,16 @@ object OsrmParser {
             id = id, source = source, geometry = geometry, nodes = nodes.toList(),
             distanceM = totalDist, baseDurationS = totalDur, segments = segments, maneuvers = fixedManeuvers,
             junctionDistancesM = junctionIdx.map { cum[it] },
+            splits = run {
+                var cur = 0
+                splitPoints.mapNotNull { (loc, keep, ang) ->
+                    val idx = nearestVertex(geometry, loc, cur) ?: return@mapNotNull null
+                    cur = idx
+                    // A turn instruction right there already tells the driver what to do.
+                    if (fixedManeuvers.any { abs(it.distanceAlongM - cum[idx]) < 60 && it.type != ManeuverType.CONTINUE && it.type != ManeuverType.NEW_NAME }) null
+                    else RoadSplit(cum[idx], keep, ang, loc)
+                }
+            },
         )
     }
 

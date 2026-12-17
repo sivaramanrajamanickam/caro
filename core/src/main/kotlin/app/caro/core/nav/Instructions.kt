@@ -67,6 +67,26 @@ object Instructions {
         return "Use the $where ${if (first == last) "lane" else "lanes"} ($which)"
     }
 
+    /** Which side of the road to be on before this maneuver (Malaysia drives on the left). Null when it doesn't matter. */
+    fun sideFor(m: Maneuver): String? {
+        val mod = m.modifier ?: return null
+        return when (m.type) {
+            ManeuverType.ARRIVE, ManeuverType.DEPART, ManeuverType.NOTIFICATION, ManeuverType.EXIT_ROUNDABOUT, ManeuverType.EXIT_ROTARY -> null
+            ManeuverType.ROUNDABOUT, ManeuverType.ROTARY -> when {   // early exits from the left lane, later exits from the right
+                m.exit == null -> null
+                m.exit <= 1 -> "left"
+                m.exit >= 3 -> "right"
+                else -> null
+            }
+            else -> when {
+                mod == "uturn" -> "right"
+                "left" in mod -> "left"
+                "right" in mod -> "right"
+                else -> null
+            }
+        }
+    }
+
     fun distance(m: Double): String = when {
         m >= 1000 -> "%.1f km".format(java.util.Locale.US, m / 1000)
         m >= 100 -> "${(m / 50).toInt() * 50} m"

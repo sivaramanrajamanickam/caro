@@ -124,3 +124,21 @@ class SharedLocationTests {
         org.junit.Assert.assertNull(textOnly.position); org.junit.Assert.assertEquals("Masjid Negara, Kuala Lumpur", textOnly.name)
     }
 }
+
+class LaneAdviceTests {
+    @Test fun advisesLeftLaneBeforeLeftTurnOnWideRoadWithoutLaneData() {
+        val n = 41
+        val pts = (0 until n).map { if (it <= 30) Fixtures.offset(Fixtures.KL, it * 50.0, 0.0) else Fixtures.offset(Fixtures.KL, 1500.0, (it - 30) * 50.0) }
+        val steps = listOf(Fixtures.Step(0, "depart", null, "Jalan A"), Fixtures.Step(30, "turn", "left", "Jalan B"), Fixtures.Step(40, "arrive", null, "Jalan B"))
+        val r = app.caro.core.osrm.OsrmParser.parseRoutes(Fixtures.osrmJson(pts, (0 until n).map { 100L + it }, List(n - 1) { 15.0 }, setOf(30), steps), "t").single()
+        val tracker = app.caro.core.nav.RouteTracker(r, null); val planner = app.caro.core.nav.AlertPlanner(r, null)
+        val lane = ArrayList<Pair<Double, String>>()
+        var t = 0L
+        for (x in 0..1500 step 20) {
+            val st = tracker.update(app.caro.core.nav.Fix(t, Fixtures.offset(Fixtures.KL, x.toDouble(), 0.0), 5.0, 14.0, 90.0)); t += 1400
+            planner.alerts(st).filter { it.kind == app.caro.core.nav.AlertKind.LANE }.forEach { lane += st.distanceToManeuverM to it.text }
+        }
+        org.junit.Assert.assertTrue(lane.toString(), lane.any { it.second.startsWith("Move to the left lane") && it.first in 100.0..320.0 })
+        org.junit.Assert.assertEquals(lane.toString(), 1, lane.size)
+    }
+}

@@ -74,6 +74,8 @@ data class CandidateRoute(
     val maneuvers: List<Maneuver>,
     /** Distances along the route of every physical junction (3+ ways meet). */
     val junctionDistancesM: List<Double>,
+    /** Places where the road splits into near-parallel branches without a turn instruction (flyover / underpass / slip road). */
+    val splits: List<RoadSplit> = emptyList(),
 ) {
     val line: MeasuredLine by lazy { MeasuredLine(geometry) }
 
@@ -90,3 +92,10 @@ data class CandidateRoute(
         .mapValues { (_, v) -> v.sumOf { it.lengthM } }
         .entries.sortedByDescending { it.value }.take(max).map { it.key }
 }
+
+
+/**
+ * The road divides into branches heading almost the same way (typically a flyover vs. the road below it,
+ * or a slip road). [keepSide] is the side the driver must keep to stay on the route ("left"/"right").
+ */
+data class RoadSplit(val distanceAlongM: Double, val keepSide: String, val angleDeg: Double, val location: app.caro.core.geo.LatLng)
