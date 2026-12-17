@@ -150,13 +150,15 @@ class AlertPlanner(private val route: CandidateRoute, private val evaluation: Ro
 
     fun bendsAhead() = bends
 
-    // ---- flyover / underpass hints (filled in from the map tiles as the car approaches) ----
-    private val levelHints = java.util.concurrent.ConcurrentHashMap<Int, LevelHint>()
+    // ---- flyover / underpass hints (filled in from drivers' answers and the map tiles as the car approaches) ----
+    private val levelHints = java.util.concurrent.ConcurrentHashMap<Int, LevelCall>()
     private val levelTried = HashMap<Int, Long>()
     private val decisionPoints: List<Double> = (route.maneuvers.filter { it.type != ManeuverType.DEPART && it.type != ManeuverType.ARRIVE }
         .map { it.distanceAlongM } + route.splits.map { it.distanceAlongM }).distinctBy { it.toInt() / 25 }.sorted()
 
-    fun levelHintAt(alongM: Double): LevelHint? = levelHints[alongM.toInt()]
+    fun levelHintAt(alongM: Double): LevelHint? = levelHints[alongM.toInt()]?.hint
+    fun levelCallAt(alongM: Double): LevelCall? = levelHints[alongM.toInt()]
+    fun spotAt(alongM: Double): Spot = RoadLevels.spot(route.line, alongM)
 
     /** Junctions/splits 150 m–1.2 km ahead whose flyover question isn't answered yet (retry every 5 s while map tiles load). */
     fun levelChecksDue(alongM: Double, nowMs: Long): List<Double> = decisionPoints.filter { d ->
@@ -171,11 +173,17 @@ class AlertPlanner(private val route: CandidateRoute, private val evaluation: Ro
         return app.caro.core.geo.Box(pts.minOf { it.lat } - pad, pts.minOf { it.lon } - pad, pts.maxOf { it.lat } + pad, pts.maxOf { it.lon } + pad)
     }
 
-    fun checkLevel(atM: Double, pieces: List<RoadPiece>, nowMs: Long): LevelHint? {
+    /** Drivers' answers win; then the map's bridge/tunnel tags; then a guess from road shapes. */
+    fun checkLevel(atM: Double, pieces: List<RoadPiece>, nowMs: Long, records: List<StructureRecord> = emptyList()): LevelCall? {
         val k = atM.toInt()
+        val (known, none) = RoadLevels.fromRecords(spotAt(atM), records)
+        if (none) { levelTried[k] = -1; return null }
+        if (known != null) { levelTried[k] = -1; return LevelCall(known, LevelSource.CONFIRMED).also { levelHints[k] = it } }
         if (pieces.isEmpty()) { levelTried[k] = nowMs; return null }   // tiles not loaded yet
         levelTried[k] = -1
-        return RoadLevels.decide(route.line, atM, pieces)?.also { levelHints[k] = it }
+        RoadLevels.decide(route.line, atM, pieces)?.let { return LevelCall(it, LevelSource.MAP).also { c -> levelHints[k] = c } }
+        if (pieces.any { it.level != 0 }) return null   // the map does tag structures here, just not a split one
+        return RoadLevels.infer(route.line, atM, pieces, route.geometry)?.let { LevelCall(it, LevelSource.GUESS).also { c -> levelHints[k] = c } }
     }
 
     /** Multi-lane road at this point? (fast road class; lane advice matters most there) */
@@ -223,12 +231,14 @@ class AlertPlanner(private val route: CandidateRoute, private val evaluation: Ro
             else if (d in (last * 0.4)..last) fire(out, "splitnow$key", AlertKind.LANE, "Keep ${sp.keepSide}", urgent = true)
         }
         // Flyover / underpass: say plainly whether to go up, stay low, or take the underpass.
-        for ((k, h) in levelHints) {
+        for ((k, call) in levelHints) {
+            val h = call.hint
             val d = k - state.distanceAlongM
             if (d < 0) continue
             val prepare = maxOf(350.0, v * 20); val last = maxOf(120.0, v * 7)
             val split = route.splits.firstOrNull { it.distanceAlongM.toInt() == k }
-            val what = if (h == LevelHint.UP || h == LevelHint.STAY_LOW) "Flyover" else "Underpass"
+            val what = (if (call.source == LevelSource.GUESS) "Probably a " else "") +
+                (if (h == LevelHint.UP || h == LevelHint.STAY_LOW) "flyover" else "underpass").let { if (call.source == LevelSource.GUESS) it else it.replaceFirstChar { c -> c.uppercase() } }
             val side = split?.let { " Keep ${it.keepSide}." } ?: ""
             if (d in last..prepare) fire(out, "lvl$k", AlertKind.LANE, "$what ahead in ${Instructions.distance(d)}: ${h.phrase}.$side")
             else if (d in (last * 0.4)..last) fire(out, "lvlnow$k", AlertKind.LANE, h.short + (split?.let { ", keep ${it.keepSide}" } ?: ""), urgent = true)

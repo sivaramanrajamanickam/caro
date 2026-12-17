@@ -83,6 +83,11 @@ class NavigationController(
      * Set by the map screen: roads from the loaded map tiles inside a box (south, west, north, east),
      * with their flyover/underpass level. Used to tell the driver "stay low" or "go up the flyover".
      */
+    /** Drivers' flyover answers (shared + your own) and the after-trip questions. */
+    @Volatile var structures: Structures? = null
+    /** Suspected (unmapped) structures on the current route: along-distance -> spot, guess, road. */
+    private val guesses = HashMap<Double, Triple<app.caro.core.nav.Spot, app.caro.core.nav.LevelHint, String>>()
+
     @Volatile var levelProbe: ((Double, Double, Double, Double) -> List<app.caro.core.nav.RoadPiece>)? = null
     private var lastPos: LatLng? = null
 
@@ -156,6 +161,11 @@ class NavigationController(
 
     private fun activate(e: RouteEvaluation) {
         tracker = RouteTracker(e.route, e); planner = AlertPlanner(e.route, e); scheduler = RecheckScheduler(e.route)
+        guesses.clear()
+        structures?.let { st ->
+            val g = e.route.geometry
+            if (g.isNotEmpty()) scope.launch(Dispatchers.IO) { st.refresh(g.minOf { it.lat } - 0.01, g.minOf { it.lon } - 0.01, g.maxOf { it.lat } + 0.01, g.maxOf { it.lon } + 0.01) }
+        }
     }
 
     fun onFix(fix: Fix) {
@@ -168,11 +178,26 @@ class NavigationController(
 
     /** Look ahead in the map tiles at the next junctions/splits for flyovers and underpasses (cheap: a few per route). */
     private fun probeLevels(alongM: Double, nowMs: Long) {
-        val p = planner ?: return; val probe = levelProbe ?: return
+        val p = planner ?: return
+        val probe = levelProbe
+        val records = structures?.records().orEmpty()
         for (at in p.levelChecksDue(alongM, nowMs).take(2)) {
             val box = p.levelArea(at)
-            val pieces = runCatching { probe(box.south, box.west, box.north, box.east) }.getOrDefault(emptyList())
-            p.checkLevel(at, pieces, nowMs)
+            val pieces = if (probe == null) emptyList() else runCatching { probe(box.south, box.west, box.north, box.east) }.getOrDefault(emptyList())
+            val call = p.checkLevel(at, pieces, nowMs, records)
+            if (call?.source == app.caro.core.nav.LevelSource.GUESS) guesses[at] = Triple(p.spotAt(at), call.hint, _ui.value.nav?.currentRoad.orEmpty())
+        }
+    }
+
+    /** Once the car is well past a guessed flyover and still on the route, queue the optional after-trip question. */
+    private fun queueQuestions(state: app.caro.core.nav.NavState) {
+        val st = structures ?: return
+        if (guesses.isEmpty() || state.offRoute) return
+        val passed = guesses.keys.filter { state.distanceAlongM > it + 150 }
+        if (passed.isEmpty()) return
+        scope.launch {
+            if (!settings.current().askStructures) return@launch
+            passed.forEach { at -> guesses.remove(at)?.let { (spot, hint, road) -> st.ask(spot, hint, road.ifBlank { state.currentRoad }) } }
         }
     }
 
@@ -198,6 +223,7 @@ class NavigationController(
         _ui.update { it.copy(nav = state, lastFix = fix, recordedKm = it.recordedKm + km) }
 
         runCatching { probeLevels(state.distanceAlongM, fix.timeMs) }
+        runCatching { queueQuestions(state) }
         scope.launch {
             val s = settings.current()
             planner?.alerts(state)?.filter {

@@ -323,4 +323,23 @@ class SupabaseClient(private val server: () -> ServerConfig) {
             )
         }
     }
+
+    /** Drivers' flyover/underpass answers inside a box (majority per spot). */
+    suspend fun structures(south: Double, west: Double, north: Double, east: Double): List<app.caro.core.nav.StructureRecord> {
+        val body = buildJsonObject { put("s", south); put("w", west); put("n", north); put("e", east) }
+        return Http.json.parseToJsonElement(Http.post("${base()}/rpc/structures_in_box", body.toString(), headers())).jsonArray.mapNotNull { e ->
+            val o = e.jsonObject
+            app.caro.core.nav.StructureRecord(o["lat"]?.jsonPrimitive?.doubleOrNull ?: return@mapNotNull null, o["lon"]?.jsonPrimitive?.doubleOrNull ?: return@mapNotNull null,
+                o["approach_deg"]?.jsonPrimitive?.doubleOrNull ?: 0.0, o["side"]?.jsonPrimitive?.content ?: "straight",
+                o["level"]?.jsonPrimitive?.intOrNull ?: return@mapNotNull null, o["votes"]?.jsonPrimitive?.intOrNull ?: 1)
+        }
+    }
+
+    suspend fun reportStructure(driverHash: String, r: app.caro.core.nav.StructureRecord, roadName: String?) {
+        val body = buildJsonObject {
+            put("driver_hash", driverHash); put("lat", r.lat); put("lon", r.lon); put("approach_deg", ((r.approachDeg % 360 + 360) % 360).toInt())
+            put("side", r.side); put("level", r.level); roadName?.take(120)?.let { put("road_name", it) }
+        }
+        Http.post("${base()}/structure_reports", body.toString(), headers() + ("Prefer" to "return=minimal"))
+    }
 }

@@ -269,6 +269,19 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    // ---------- optional after-trip flyover questions ----------
+
+    val structureQuestions = c.structures.questions
+    fun answerStructure(q: app.caro.engine.StructureQuestion, level: Int?) = viewModelScope.launch {
+        val r = c.structures.answer(q, level) ?: return@launch
+        val s = c.settings.current()
+        if (s.shareAnonymous && s.consentGiven && c.supabase.configured)
+            runCatching { c.supabase.reportStructure(driverHash(c.settings.ensureDriverId()), r, q.roadName.ifBlank { null }) }
+        _toast.value = "Thanks, CARO will use this for everyone"
+    }
+    fun skipStructureQuestions() = c.structures.skipAll()
+    fun setAskStructures(v: Boolean) = viewModelScope.launch { c.settings.setAskStructures(v); if (!v) c.structures.skipAll() }
+
     fun endDrive() { c.navigation.finish(); startBrowsingLocation(); _toast.value = "Trip saved. CARO will learn from it shortly." }
 
     // ---------- favourites ----------

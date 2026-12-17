@@ -205,12 +205,51 @@ class LevelAlertTests {
         // Map: the road we take (ground) goes north; a flyover starts 50 m in, 15 m to the east.
         val ground = app.caro.core.nav.RoadPiece(0, (0..10).map { Fixtures.offset(Fixtures.KL, 1500.0, it * 50.0) })
         val flyover = app.caro.core.nav.RoadPiece(1, (1..10).map { Fixtures.offset(Fixtures.KL, 1515.0, it * 50.0) })
-        org.junit.Assert.assertEquals(app.caro.core.nav.LevelHint.STAY_LOW, planner.checkLevel(due, listOf(ground, flyover), 0))
+        org.junit.Assert.assertEquals(app.caro.core.nav.LevelHint.STAY_LOW, planner.checkLevel(due, listOf(ground, flyover), 0)?.hint)
         val texts = ArrayList<String>(); var t = 0L
         for (x in 0..1500 step 20) {
             val st = tracker.update(app.caro.core.nav.Fix(t, Fixtures.offset(Fixtures.KL, x.toDouble(), 0.0), 5.0, 14.0, 90.0)); t += 1400
             planner.alerts(st).forEach { texts += it.text }
         }
         org.junit.Assert.assertTrue(texts.toString(), texts.any { "lower road" in it } && texts.any { it.startsWith("Stay low") })
+    }
+}
+
+class StructureGuessTests {
+    private fun ll(n: Double, e: Double) = app.caro.core.geo.LatLng(4.6 + n / 111_320.0, 101.1 + e / 110_640.0)
+    private val cross = app.caro.core.nav.RoadPiece(0, listOf(ll(200.0, -200.0), ll(200.0, 200.0)))
+    private fun line(vararg p: app.caro.core.geo.LatLng) = p.toList()
+
+    @org.junit.Test
+    fun routeMeetingTheCrossRoadWhileBranchCrossesItStaysLow() {
+        val geo = line(ll(-200.0, 0.0), ll(0.0, 0.0), ll(50.0, 0.0), ll(150.0, -15.0), ll(200.0, -15.0), ll(500.0, -15.0))
+        val branch = app.caro.core.nav.RoadPiece(0, line(ll(50.0, 0.0), ll(500.0, 0.0)))   // unmarked flyover
+        val own = app.caro.core.nav.RoadPiece(0, geo)
+        val h = app.caro.core.nav.RoadLevels.infer(app.caro.core.geo.MeasuredLine(geo), 200.0, listOf(own, branch, cross), geo)
+        org.junit.Assert.assertEquals(app.caro.core.nav.LevelHint.STAY_LOW, h)
+    }
+
+    @org.junit.Test
+    fun routeCrossingWithoutAJunctionIsTheFlyover() {
+        val geo = line(ll(-200.0, 0.0), ll(0.0, 0.0), ll(500.0, 0.0))
+        val slip = app.caro.core.nav.RoadPiece(0, line(ll(50.0, 0.0), ll(150.0, -15.0), ll(200.0, -15.0), ll(500.0, -15.0)))
+        val h = app.caro.core.nav.RoadLevels.infer(app.caro.core.geo.MeasuredLine(geo), 200.0, listOf(app.caro.core.nav.RoadPiece(0, geo), slip, cross), geo)
+        org.junit.Assert.assertEquals(app.caro.core.nav.LevelHint.UP, h)
+    }
+
+    @org.junit.Test
+    fun plainJunctionWithNoBranchGivesNoGuess() {
+        val geo = line(ll(-200.0, 0.0), ll(0.0, 0.0), ll(200.0, 0.0), ll(500.0, 0.0))
+        org.junit.Assert.assertNull(app.caro.core.nav.RoadLevels.infer(app.caro.core.geo.MeasuredLine(geo), 200.0, listOf(app.caro.core.nav.RoadPiece(0, geo), cross), geo))
+    }
+
+    @org.junit.Test
+    fun driversAnswersAreUsedForBothBranches() {
+        val spot = app.caro.core.nav.Spot(4.6, 101.1, 0.0, "left")
+        val rec = app.caro.core.nav.StructureRecord(4.6, 101.1, 5.0, "right", 1)   // the right branch is a flyover
+        org.junit.Assert.assertEquals(app.caro.core.nav.LevelHint.STAY_LOW, app.caro.core.nav.RoadLevels.fromRecords(spot, listOf(rec)).first)
+        org.junit.Assert.assertEquals(app.caro.core.nav.LevelHint.UP, app.caro.core.nav.RoadLevels.fromRecords(spot.copy(side = "right"), listOf(rec)).first)
+        org.junit.Assert.assertTrue(app.caro.core.nav.RoadLevels.fromRecords(spot, listOf(rec.copy(level = app.caro.core.nav.StructureRecord.NONE))).second)
+        org.junit.Assert.assertNull(app.caro.core.nav.RoadLevels.fromRecords(spot.copy(approachDeg = 180.0), listOf(rec)).first)
     }
 }

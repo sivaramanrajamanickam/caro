@@ -116,6 +116,7 @@ fun SettingsScreen(vm: MainViewModel, onBack: () -> Unit) {
             Toggle("Warn about sharp bends", s.alertBends) { vm.setAlerts(it, s.alertTraffic, s.alertLanes) }
             Toggle("Warn about slow traffic ahead", s.alertTraffic) { vm.setAlerts(s.alertBends, it, s.alertLanes) }
             Toggle("Lane guidance (where the map has lane data)", s.alertLanes) { vm.setAlerts(s.alertBends, s.alertTraffic, it) }
+            Toggle("After a trip, ask about flyovers the map may be missing (shows for up to a minute)", s.askStructures, vm::setAskStructures)
 
             Section("Privacy")
             Text("CARO stores your GPS trips on this phone to learn road travel times. Raw GPS points are deleted 7 days after a trip is processed. " +

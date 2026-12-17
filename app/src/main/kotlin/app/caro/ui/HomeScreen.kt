@@ -21,6 +21,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.FiberManualRecord
 import androidx.compose.material.icons.filled.Insights
 import androidx.compose.material.icons.filled.MyLocation
@@ -138,6 +139,7 @@ fun HomeScreen(vm: MainViewModel) {
         }
 
         Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth()) {
+            if (plan.stops.isEmpty() && settings?.askStructures != false) StructureQuestionCard(vm)
             if (plan.stops.isEmpty()) {
                 Row(Modifier.fillMaxWidth().navigationBarsPadding().padding(16.dp), verticalAlignment = Alignment.Bottom) {
                     ExtendedFloatingActionButton(onClick = vm::startRecording, icon = { Icon(Icons.Filled.FiberManualRecord, null, tint = Color(0xFFE53935)) },
@@ -159,6 +161,45 @@ fun HomeScreen(vm: MainViewModel) {
                 }
             } else {
                 RouteSheet(vm, plan, settings?.mode ?: RouteMode.FASTEST, settings?.prefs ?: PersonalPrefs(), onClose = vm::clearPlan)
+            }
+        }
+    }
+}
+
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+/** Optional, after a trip: "was that a flyover?" Fades away by itself after a minute. */
+@Composable
+private fun StructureQuestionCard(vm: MainViewModel) {
+    val qs by vm.structureQuestions.collectAsState()
+    val q = qs.firstOrNull()
+    var visible by remember { mutableStateOf(false) }
+    var leftMs by remember { mutableStateOf(60_000L) }
+    LaunchedEffect(q != null) {
+        if (q == null) return@LaunchedEffect
+        visible = true; leftMs = 60_000L
+        while (leftMs > 0) { kotlinx.coroutines.delay(250); leftMs -= 250 }
+        visible = false; kotlinx.coroutines.delay(800); vm.skipStructureQuestions()
+    }
+    androidx.compose.animation.AnimatedVisibility(visible && q != null, enter = androidx.compose.animation.fadeIn(), exit = androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(800))) {
+        val cur = q ?: return@AnimatedVisibility
+        val where = cur.roadName.ifBlank { "the last junction" }
+        val way = when (cur.side) { "left" -> "the left branch"; "right" -> "the right branch"; else -> "the road straight on" }
+        Surface(shape = RoundedCornerShape(20.dp), shadowElevation = 10.dp, modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)) {
+            Column(Modifier.padding(14.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Quick question (optional)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary, modifier = Modifier.weight(1f))
+                    IconButton(onClick = { visible = false; vm.skipStructureQuestions() }) { Icon(Icons.Filled.Close, "Not now") }
+                }
+                Text("On $where you took $way. Was it a flyover?", style = MaterialTheme.typography.bodyMedium)
+                Text("The map doesn't show one there, so your answer helps every CARO driver.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                androidx.compose.foundation.layout.FlowRow(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    androidx.compose.material3.FilledTonalButton(onClick = { vm.answerStructure(cur, 1) }) { Text("Yes, went up") }
+                    androidx.compose.material3.FilledTonalButton(onClick = { vm.answerStructure(cur, 0) }) { Text("No, stayed below") }
+                    androidx.compose.material3.OutlinedButton(onClick = { vm.answerStructure(cur, -1) }) { Text("Underpass") }
+                    androidx.compose.material3.OutlinedButton(onClick = { vm.answerStructure(cur, app.caro.core.nav.StructureRecord.NONE) }) { Text("No flyover here") }
+                    androidx.compose.material3.TextButton(onClick = { vm.answerStructure(cur, null) }) { Text("Not sure") }
+                }
+                androidx.compose.material3.LinearProgressIndicator(progress = { leftMs / 60_000f }, modifier = Modifier.fillMaxWidth().padding(top = 6.dp).height(2.dp))
             }
         }
     }

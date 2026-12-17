@@ -62,7 +62,8 @@ class AppContainer(ctx: Context) {
     val routing = RoutingRepository(db, settings, osrm, weather, supabase, candidatesPerCheck)
     val learning = LearningRepository(db, settings, osrm, supabase, routing)
     val speaker by lazy { Speaker(ctx) }
-    val navigation by lazy { NavigationController(ctx, db, settings, routing, speaker) }
+    val structures = app.caro.engine.Structures(ctx, supabase)
+    val navigation by lazy { NavigationController(ctx, db, settings, routing, speaker).also { it.structures = structures } }
 }
 
 class CaroApp : Application() {
