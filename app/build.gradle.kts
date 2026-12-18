@@ -16,8 +16,10 @@ android {
         applicationId = "app.caro"
         minSdk = 29
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        // Each GitHub build gets its own number, so a crash report says exactly which build it came from.
+        versionCode = (System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 1)
+        versionName = "0.1." + (System.getenv("GITHUB_RUN_NUMBER") ?: "0")
+        buildConfigField("String", "GIT_SHA", "\"${(System.getenv("GITHUB_SHA") ?: "local").take(10)}\"")
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
         // Shared-database settings come from GitHub Actions secrets at build time (empty = sync off).
         // The anon key is designed to be public: row-level security limits it to adding trip

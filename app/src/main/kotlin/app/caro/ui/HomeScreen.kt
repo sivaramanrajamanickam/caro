@@ -115,7 +115,7 @@ fun HomeScreen(vm: MainViewModel) {
         }
 
         // ---- idle: search bar, favourites, buttons, route sheet ----
-        Column(Modifier.statusBarsPadding().padding(12.dp)) {
+        Column(Modifier.statusBarsPadding().padding(12.dp).panelWidth()) {
             Surface(shape = RoundedCornerShape(28.dp), shadowElevation = 6.dp, modifier = Modifier.fillMaxWidth().clickable { vm.addingStop = false; vm.go(Screen.SEARCH) }) {
                 Row(Modifier.padding(start = 18.dp, end = 6.dp).height(56.dp), verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Filled.Search, null, tint = MaterialTheme.colorScheme.primary)
@@ -138,7 +138,7 @@ fun HomeScreen(vm: MainViewModel) {
             }
         }
 
-        Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth()) {
+        Column(Modifier.align(if (plan.stops.isEmpty()) Alignment.BottomCenter else Alignment.BottomStart).then(if (plan.stops.isEmpty()) Modifier.fillMaxWidth() else Modifier.panelWidth())) {
             if (plan.stops.isEmpty() && settings?.askStructures != false) StructureQuestionCard(vm)
             if (plan.stops.isEmpty()) {
                 Row(Modifier.fillMaxWidth().navigationBarsPadding().padding(16.dp), verticalAlignment = Alignment.Bottom) {

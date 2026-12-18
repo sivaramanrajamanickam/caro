@@ -282,6 +282,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun skipStructureQuestions() = c.structures.skipAll()
     fun setAskStructures(v: Boolean) = viewModelScope.launch { c.settings.setAskStructures(v); if (!v) c.structures.skipAll() }
 
+    /** Sends last time's crash report to the shared database (kept for retry if offline). */
+    fun sendCrashReport(r: app.caro.engine.CrashReport) = viewModelScope.launch {
+        if (!c.supabase.configured) return@launch
+        val ok = runCatching { c.supabase.reportCrash(r) }.isSuccess
+        if (!ok) app.caro.engine.CrashLog.keepForRetry(getApplication(), r)
+    }
+
     fun endDrive() { c.navigation.finish(); startBrowsingLocation(); _toast.value = "Trip saved. CARO will learn from it shortly." }
 
     // ---------- favourites ----------

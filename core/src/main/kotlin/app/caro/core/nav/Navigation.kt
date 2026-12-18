@@ -183,7 +183,7 @@ class AlertPlanner(private val route: CandidateRoute, private val evaluation: Ro
         levelTried[k] = -1
         RoadLevels.decide(route.line, atM, pieces)?.let { return LevelCall(it, LevelSource.MAP).also { c -> levelHints[k] = c } }
         if (pieces.any { it.level != 0 }) return null   // the map does tag structures here, just not a split one
-        return RoadLevels.infer(route.line, atM, pieces, route.geometry)?.let { LevelCall(it, LevelSource.GUESS).also { c -> levelHints[k] = c } }
+        return RoadLevels.infer(route.line, atM, pieces, route.junctionDistancesM)?.let { LevelCall(it, LevelSource.GUESS).also { c -> levelHints[k] = c } }
     }
 
     /** Multi-lane road at this point? (fast road class; lane advice matters most there) */

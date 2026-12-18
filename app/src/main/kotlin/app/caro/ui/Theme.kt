@@ -1,5 +1,8 @@
 package app.caro.ui
 
+import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material.icons.Icons
@@ -48,9 +51,17 @@ private val Dark = darkColorScheme(
 @Composable
 fun CaroTheme(theme: String = "auto", content: @Composable () -> Unit) {
     val dark = when (theme) { "day" -> false; "night" -> true; else -> isSystemInDarkTheme() }
-    MaterialTheme(colorScheme = if (dark) Dark else Light) {
-        // A Surface sets the right text colour for everything inside (fixes black text on a dark background).
-        androidx.compose.material3.Surface(color = MaterialTheme.colorScheme.background, modifier = androidx.compose.ui.Modifier.fillMaxSize(), content = content)
+    // Big screens (tablets, foldables, large phones in landscape): scale everything up a little so buttons and
+    // text aren't tiny, and let screens cap panel widths with [panelWidth].
+    val cfg = androidx.compose.ui.platform.LocalConfiguration.current
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val scale = when { cfg.smallestScreenWidthDp >= 840 -> 1.25f; cfg.smallestScreenWidthDp >= 600 -> 1.15f; else -> 1f }
+    androidx.compose.runtime.CompositionLocalProvider(androidx.compose.ui.platform.LocalDensity provides
+        androidx.compose.ui.unit.Density(density.density * scale, density.fontScale)) {
+        MaterialTheme(colorScheme = if (dark) Dark else Light) {
+            // A Surface sets the right text colour for everything inside (fixes black text on a dark background).
+            androidx.compose.material3.Surface(color = MaterialTheme.colorScheme.background, modifier = androidx.compose.ui.Modifier.fillMaxSize(), content = content)
+        }
     }
 }
 
@@ -79,4 +90,14 @@ object PlaceIcons {
         PlaceIcon("pin", "Place", Icons.Filled.Place, Color(0xFF546E7A)),
     )
     fun of(key: String) = all.firstOrNull { it.key == key } ?: all.last()
+}
+
+/** On wide screens, panels (route list, search bar, trip bar) stay a comfortable width instead of stretching edge to edge. */
+@Composable
+fun androidx.compose.ui.Modifier.panelWidth(): androidx.compose.ui.Modifier {
+    val w = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp
+    val dens = androidx.compose.ui.platform.LocalDensity.current.density /
+        androidx.compose.ui.platform.LocalContext.current.resources.displayMetrics.density
+    val widthDp = w / dens   // screen width in our (possibly scaled) dp
+    return if (widthDp >= 600) this.then(androidx.compose.ui.Modifier.width(minOf(widthDp * 0.55f, 560f).dp)) else this.then(androidx.compose.ui.Modifier.fillMaxWidth())
 }

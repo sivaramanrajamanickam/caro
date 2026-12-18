@@ -41,6 +41,10 @@ class Structures(ctx: Context, private val supabase: SupabaseClient) {
         runCatching { supabase.structures(south, west, north, east) }.onSuccess { shared = it }
     }
 
+    suspend fun reportFlag(driverHash: String, spot: Spot, guess: String, road: String?) {
+        if (supabase.configured) supabase.reportFlag(driverHash, spot, guess, road)
+    }
+
     fun ask(spot: Spot, guess: LevelHint, roadName: String) {
         val q = _questions.value
         if (q.any { app.caro.core.geo.Geo.distanceM(app.caro.core.geo.LatLng(it.lat, it.lon), app.caro.core.geo.LatLng(spot.lat, spot.lon)) < 40 }) return

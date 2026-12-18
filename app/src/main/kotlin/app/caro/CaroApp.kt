@@ -76,7 +76,16 @@ class CaroApp : Application() {
         MapLibre.getInstance(this)
         container = AppContainer(this)
         app.caro.engine.LearnWorker.enqueue(this)   // pick up any trip left unprocessed
+        app.caro.engine.CrashLog.stateProvider = {
+            val d = container.navigation.ui.value
+            "mode=${d.mode} route=${d.route?.route?.let { r -> "${(r.distanceM / 1000).toInt()}km/${r.geometry.size}pts/${r.maneuvers.size}turns/${r.splits.size}splits" } ?: "-"} " +
+                "offRoute=${d.nav?.offRoute} rechecking=${d.rechecking} stopsLeft=${d.stopsLeft} pip=${app.caro.MainActivity.inPip.value} " +
+                "offlineMap=${container.offlineMaps.state.value::class.simpleName} ram=${totalRamMb}MB candidates=$candidatesPerCheck"
+        }
         container.scope.launch {
+            // A crash report that couldn't be sent last time (no signal): try again.
+            app.caro.engine.CrashLog.takeUnsent(this@CaroApp)?.let { r -> if (container.supabase.configured)
+                runCatching { container.supabase.reportCrash(r) }.onFailure { app.caro.engine.CrashLog.keepForRetry(this@CaroApp, r) } }
             val st = container.settings.current()
             if (st.placesEnabled && !container.places.status.value.installed) app.caro.engine.PlacesWorker.schedule(this@CaroApp, st.placesWifiOnly, st.placesMonths)
         }

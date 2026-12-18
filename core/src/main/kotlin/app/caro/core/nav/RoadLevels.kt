@@ -67,55 +67,118 @@ object RoadLevels {
     }
 
     /**
-     * Guess from road shapes when the map has no bridge/tunnel tags. Two roads that cross with no shared
-     * junction point must be at different heights. OSRM's route has a point at every junction it passes,
-     * so: if the route crosses a road with no route point there, the route is the raised (or sunken) road;
-     * if the route meets that road at a junction while a branch running alongside it crosses the same road,
-     * the branch is the flyover and the route stays low. Flyovers are far more common than underpasses
-     * in Malaysia, so an unknown structure is called a flyover.
+     * Guess from road shapes when the map has no bridge/tunnel tags.
+     *
+     * Two roads that cross where OSRM reports no junction must be at different heights (OSRM lists every
+     * place where 3+ roads meet, so a real traffic-light or roundabout crossing always has one). A "branch"
+     * is a road that leaves the route at the split going the same way (the other half of a fork, never the
+     * opposite carriageway). Then:
+     *  - the route crosses a road with no junction there -> the route is the raised road (UP);
+     *  - a road is drawn up to one side of the route, cut off, and carries on from the other side with
+     *    nothing joining it -> it passes under/over the route -> UP;
+     *  - the route meets a road at a junction while the branch runs right across that same road and carries
+     *    on past it (a slip lane would end at the road instead) -> the branch is the flyover, stay low.
+     * Junction type is never a reason to skip: flyovers over traffic lights and roundabouts are common.
+     * Flyovers are far more common than underpasses in Malaysia, so an unknown structure is called a flyover.
      */
-    fun infer(route: MeasuredLine, atM: Double, pieces: List<RoadPiece>, routeVertices: List<LatLng>): LevelHint? {
+    fun infer(route: MeasuredLine, atM: Double, pieces: List<RoadPiece>, junctionsM: List<Double>): LevelHint? {
         if (pieces.isEmpty()) return null
         val end = minOf(atM + 400, route.lengthM - 5)
         if (end <= atM + 60) return null
-        val path = generateSequence(atM) { it + 10 }.takeWhile { it <= end }.map { route.pointAt(it) }.toList()
-        val origin = path.first()
+        val origin = route.pointAt(atM)
         val kx = Geo.EARTH_RADIUS_M * Math.PI / 180 * kotlin.math.cos(origin.lat * Math.PI / 180); val ky = Geo.EARTH_RADIUS_M * Math.PI / 180
         fun xy(p: LatLng) = (p.lon - origin.lon) * kx to (p.lat - origin.lat) * ky
-        // A branch alongside: a piece running parallel 6-40 m from the route somewhere 40-150 m after the split.
+        fun junctionNear(a: Double) = junctionsM.any { kotlin.math.abs(it - a) < 15 }
+
+        // The real route geometry (OSRM vertices) from the split onwards, with along-distances.
+        val pts = ArrayList<Pair<LatLng, Double>>()
+        pts += origin to atM
+        for (i in route.points.indices) { val c = route.cumulative[i]; if (c > atM && c < end) pts += route.points[i] to c }
+        pts += route.pointAt(end) to end
+
+        // A branch: same direction, starts at the split (within 6 m in the first 25 m) and then runs 6-40 m away.
         val branch = pieces.filter { pc ->
-            (4..15).count { i -> val pr = route.pointAt(atM + i * 10.0); val b = Geo.bearingDeg(pr, route.pointAt(atM + i * 10.0 + 8))
-                val d = parallelDistance(pr, b, pc.line); d != null && d in 6.0..40.0 } >= 3 }
+            val starts = (0..2).any { i -> val pr = route.pointAt(atM + i * 10.0)
+                (sameWayDistance(pr, Geo.bearingDeg(pr, route.pointAt(atM + i * 10.0 + 8)), pc.line) ?: 99.0) <= 6.0 }
+            val apart = (4..15).count { i -> val pr = route.pointAt(atM + i * 10.0)
+                val d = sameWayDistance(pr, Geo.bearingDeg(pr, route.pointAt(atM + i * 10.0 + 8)), pc.line); d != null && d in 6.0..40.0 }
+            starts && apart >= 3
+        }
         if (branch.isEmpty()) return null
-        val nearVertex = routeVertices.filter { v -> path.any { Geo.distanceM(it, v) < 15 } }
+
         for (pc in pieces) {
             if (pc in branch) continue
             for (i in 0 until pc.line.size - 1) {
                 val c1 = xy(pc.line[i]); val c2 = xy(pc.line[i + 1])
-                for (j in 0 until path.size - 1) {
-                    val r1 = xy(path[j]); val r2 = xy(path[j + 1])
-                    val x = intersect(r1, r2, c1, c2) ?: continue
-                    val ang = Geo.angleDiff(Geo.bearingDeg(path[j], path[j + 1]), Geo.bearingDeg(pc.line[i], pc.line[i + 1]))
+                for (j in 0 until pts.size - 1) {
+                    val (r1, a1) = pts[j]; val (r2, a2) = pts[j + 1]
+                    val hit = intersectT(xy(r1), xy(r2), c1, c2) ?: continue
+                    val along = a1 + hit.first * (a2 - a1)
+                    if (along < atM + 20) continue   // the split junction itself
+                    val ang = Geo.angleDiff(Geo.bearingDeg(r1, r2), Geo.bearingDeg(pc.line[i], pc.line[i + 1]))
                     if (ang < 40 || ang > 140) continue
-                    if (j < 2) continue   // the split junction itself
-                    val meets = nearVertex.any { v -> val (vx, vy) = xy(v); kotlin.math.hypot(vx - x.first, vy - x.second) < 3.0 }
-                    if (!meets) return LevelHint.UP
-                    val branchCrosses = branch.any { b -> (0 until b.line.size - 1).any { k ->
-                        intersect(xy(b.line[k]), xy(b.line[k + 1]), c1, c2) != null } }
-                    if (branchCrosses) return LevelHint.STAY_LOW
+                    if (!junctionNear(along)) return LevelHint.UP
+                    val crossPoint = Geo.interpolate(r1, r2, hit.first)
+                    if (branch.any { b -> crossesAndContinues(b, c1, c2, ::xy, crossPoint) }) return LevelHint.STAY_LOW
                 }
+            }
+        }
+        // A road cut off beside the route that shows up again on the other side, with no junction: it goes under/over us.
+        val ends = pieces.filter { it !in branch && it.line.size >= 2 }.flatMap { pc ->
+            listOf(pc.line.last() to Geo.bearingDeg(pc.line[pc.line.size - 2], pc.line.last()), pc.line.first() to Geo.bearingDeg(pc.line[1], pc.line.first()))
+        }
+        for ((p1, b1) in ends) {
+            val s1 = route.snap(p1) ?: continue
+            if (s1.offsetM > 30 || s1.distanceAlongM < atM + 20 || s1.distanceAlongM > end) continue
+            val crossAng = Geo.angleDiff(b1, s1.bearingDeg); if (crossAng < 40 || crossAng > 140) continue
+            if (junctionNear(s1.distanceAlongM)) continue
+            for ((p2, b2) in ends) {
+                if (p2 === p1) continue
+                val gap = Geo.distanceM(p1, p2)
+                if (gap !in 25.0..90.0) continue
+                // p2 must continue in line with p1's road, coming back out the other side.
+                if (Geo.angleDiff(Geo.bearingDeg(p1, p2), b1) > 20 || Geo.angleDiff(b2, (b1 + 180) % 360) > 25) continue
+                val s2 = route.snap(p2) ?: continue
+                if (s2.offsetM > 45) continue
+                return LevelHint.UP
             }
         }
         return null
     }
 
-    private fun intersect(a1: Pair<Double, Double>, a2: Pair<Double, Double>, b1: Pair<Double, Double>, b2: Pair<Double, Double>): Pair<Double, Double>? {
+    /** True if branch [b] crosses segment c1-c2 at an inner point and runs on for 30 m+ past it. */
+    private fun crossesAndContinues(b: RoadPiece, c1: Pair<Double, Double>, c2: Pair<Double, Double>, xy: (LatLng) -> Pair<Double, Double>, near: LatLng): Boolean {
+        val cum = DoubleArray(b.line.size); for (k in 1 until b.line.size) cum[k] = cum[k - 1] + Geo.distanceM(b.line[k - 1], b.line[k])
+        for (k in 0 until b.line.size - 1) {
+            val h = intersectT(xy(b.line[k]), xy(b.line[k + 1]), c1, c2) ?: continue
+            val at = cum[k] + h.first * (cum[k + 1] - cum[k])
+            val crossing = Geo.interpolate(b.line[k], b.line[k + 1], h.first)
+            if (Geo.distanceM(crossing, near) > 120) continue
+            if (at >= 15 && cum.last() - at >= 30) return true
+        }
+        return false
+    }
+
+    /** Distance to the piece where it runs the same way as [bearing] (within 35 degrees), or null. */
+    private fun sameWayDistance(p: LatLng, bearing: Double, line: List<LatLng>): Double? {
+        var best: Double? = null
+        for (i in 0 until line.size - 1) {
+            if (Geo.distanceM(line[i], line[i + 1]) < 0.5) continue
+            val (_, d) = Geo.project(p, line[i], line[i + 1])
+            if (d > 80 || (best != null && d >= best)) continue
+            if (Geo.angleDiff(bearing, Geo.bearingDeg(line[i], line[i + 1])) <= 35) best = d
+        }
+        return best
+    }
+
+    /** Segment intersection: (t along a, u along b) or null. */
+    private fun intersectT(a1: Pair<Double, Double>, a2: Pair<Double, Double>, b1: Pair<Double, Double>, b2: Pair<Double, Double>): Pair<Double, Double>? {
         val d = (a2.first - a1.first) * (b2.second - b1.second) - (a2.second - a1.second) * (b2.first - b1.first)
         if (kotlin.math.abs(d) < 1e-9) return null
         val t = ((b1.first - a1.first) * (b2.second - b1.second) - (b1.second - a1.second) * (b2.first - b1.first)) / d
         val u = ((b1.first - a1.first) * (a2.second - a1.second) - (b1.second - a1.second) * (a2.first - a1.first)) / d
         if (t !in 0.0..1.0 || u !in 0.0..1.0) return null
-        return (a1.first + t * (a2.first - a1.first)) to (a1.second + t * (a2.second - a1.second))
+        return t to u
     }
 
     fun decide(route: MeasuredLine, atAlongM: Double, pieces: List<RoadPiece>,

@@ -342,4 +342,26 @@ class SupabaseClient(private val server: () -> ServerConfig) {
         }
         Http.post("${base()}/structure_reports", body.toString(), headers() + ("Prefer" to "return=minimal"))
     }
+
+    /** Crash report (no locations) -> crash_reports; decoded into a GitHub issue by the nightly crash job. */
+    suspend fun reportCrash(r: app.caro.engine.CrashReport) {
+        val body = buildJsonObject {
+            put("app_version", r.appVersion); put("build", r.build); put("git_sha", r.commit); put("happened_at", r.happenedAt)
+            put("device", r.device); put("android", r.android); put("api", r.api)
+            put("ram_total_mb", r.ramTotalMb); put("ram_free_mb", r.ramFreeMb); put("low_memory", r.lowMemory)
+            put("heap_used_mb", r.heapUsedMb); put("heap_max_mb", r.heapMaxMb); put("thread", r.thread)
+            put("exception", r.exception); r.message?.let { put("message", it) }; put("stack", r.stack)
+            put("network", r.online); put("screen", r.screen); put("state", r.state); put("breadcrumbs", r.breadcrumbs.joinToString("\n"))
+        }
+        Http.post("${base()}/crash_reports", body.toString(), headers() + ("Prefer" to "return=minimal"))
+    }
+
+    /** A flyover the app guessed from road shapes: checked against OpenStreetMap by the nightly job. */
+    suspend fun reportFlag(driverHash: String, spot: app.caro.core.nav.Spot, guess: String, roadName: String?) {
+        val body = buildJsonObject {
+            put("driver_hash", driverHash); put("lat", spot.lat); put("lon", spot.lon); put("approach_deg", ((spot.approachDeg % 360 + 360) % 360).toInt())
+            put("side", spot.side); put("guess", guess); roadName?.take(120)?.let { put("road_name", it) }
+        }
+        Http.post("${base()}/structure_flags", body.toString(), headers() + ("Prefer" to "return=minimal"))
+    }
 }

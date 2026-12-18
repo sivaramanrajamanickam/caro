@@ -253,6 +253,14 @@ def main() -> int:
         conn.commit()
         print(f"Deleted {deleted} old observations")
         print(train_lightgbm(conn))
+        try:
+            import structure_check
+            print(structure_check.run(conn))
+        except Exception as e:  # never let the map check break the nightly learning job
+            print(f"structure check failed: {type(e).__name__}: {e}")
+        conn.execute("delete from structure_flags where checked_at < now() - interval '180 days'")
+        conn.execute("delete from crash_reports where received_at < now() - interval '365 days'")
+        conn.commit()
     return 0
 
 

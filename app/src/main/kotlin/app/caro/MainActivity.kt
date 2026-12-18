@@ -178,12 +178,14 @@ private fun Root(vm: MainViewModel) {
         return
     }
 
-    // If CARO crashed last time, offer to share the saved reason (stays on the phone otherwise).
-    var crash by remember { mutableStateOf(app.caro.engine.CrashLog.take(ctx)) }
+    // If CARO crashed last time: the report goes to the shared database (decoded into a GitHub issue each night)
+    // and can also be shared by hand.
+    var crash by remember { mutableStateOf(app.caro.engine.CrashLog.take(ctx)?.let { r -> vm.sendCrashReport(r); app.caro.engine.CrashLog.text(r) }) }
+    LaunchedEffect(screen) { app.caro.engine.CrashLog.screen = screen.name; app.caro.engine.CrashLog.note("screen ${screen.name}") }
     crash?.let { text ->
         androidx.compose.material3.AlertDialog(onDismissRequest = { crash = null },
             title = { Text("CARO closed unexpectedly last time") },
-            text = { Text("Sorry about that. You can share the technical report so it can be fixed. It contains no location data.\n\n" + text.lineSequence().take(8).joinToString("\n"),
+            text = { Text("Sorry about that. The technical report (no location data) has been sent so it can be fixed. You can also share it.\n\n" + text.lineSequence().take(10).joinToString("\n"),
                 style = androidx.compose.material3.MaterialTheme.typography.bodySmall) },
             confirmButton = { androidx.compose.material3.TextButton(onClick = {
                 ctx.startActivity(android.content.Intent.createChooser(android.content.Intent(android.content.Intent.ACTION_SEND).setType("text/plain")

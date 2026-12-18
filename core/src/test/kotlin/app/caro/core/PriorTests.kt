@@ -217,30 +217,52 @@ class LevelAlertTests {
 
 class StructureGuessTests {
     private fun ll(n: Double, e: Double) = app.caro.core.geo.LatLng(4.6 + n / 111_320.0, 101.1 + e / 110_640.0)
-    private val cross = app.caro.core.nav.RoadPiece(0, listOf(ll(200.0, -200.0), ll(200.0, 200.0)))
-    private fun line(vararg p: app.caro.core.geo.LatLng) = p.toList()
-
-    @org.junit.Test
-    fun routeMeetingTheCrossRoadWhileBranchCrossesItStaysLow() {
-        val geo = line(ll(-200.0, 0.0), ll(0.0, 0.0), ll(50.0, 0.0), ll(150.0, -15.0), ll(200.0, -15.0), ll(500.0, -15.0))
-        val branch = app.caro.core.nav.RoadPiece(0, line(ll(50.0, 0.0), ll(500.0, 0.0)))   // unmarked flyover
-        val own = app.caro.core.nav.RoadPiece(0, geo)
-        val h = app.caro.core.nav.RoadLevels.infer(app.caro.core.geo.MeasuredLine(geo), 200.0, listOf(own, branch, cross), geo)
-        org.junit.Assert.assertEquals(app.caro.core.nav.LevelHint.STAY_LOW, h)
+    private fun piece(vararg p: app.caro.core.geo.LatLng) = app.caro.core.nav.RoadPiece(0, p.toList())
+    private val cross = piece(ll(200.0, -200.0), ll(200.0, 200.0))
+    private fun infer(geo: List<app.caro.core.geo.LatLng>, pieces: List<app.caro.core.nav.RoadPiece>, junctionsN: List<Double>): app.caro.core.nav.LevelHint? {
+        val line = app.caro.core.geo.MeasuredLine(geo)
+        // junctions given as "north" metres -> along-distance on this route
+        val js = junctionsN.map { n -> line.snap(ll(n, geo.minOf { (it.lon - 101.1) * 110_640.0 }.let { 0.0 }))!!.let { s ->
+            (0 until 2000).map { it.toDouble() }.minBy { a -> kotlin.math.abs((line.pointAt(a).lat - 4.6) * 111_320.0 - n) } } }
+        return app.caro.core.nav.RoadLevels.infer(line, 200.0, pieces + app.caro.core.nav.RoadPiece(0, geo), js)
     }
 
     @org.junit.Test
-    fun routeCrossingWithoutAJunctionIsTheFlyover() {
-        val geo = line(ll(-200.0, 0.0), ll(0.0, 0.0), ll(500.0, 0.0))
-        val slip = app.caro.core.nav.RoadPiece(0, line(ll(50.0, 0.0), ll(150.0, -15.0), ll(200.0, -15.0), ll(500.0, -15.0)))
-        val h = app.caro.core.nav.RoadLevels.infer(app.caro.core.geo.MeasuredLine(geo), 200.0, listOf(app.caro.core.nav.RoadPiece(0, geo), slip, cross), geo)
-        org.junit.Assert.assertEquals(app.caro.core.nav.LevelHint.UP, h)
+    fun routeMeetingTheCrossRoadWhileBranchFliesOverItStaysLow() {
+        val geo = listOf(ll(-200.0, 0.0), ll(0.0, 0.0), ll(100.0, -15.0), ll(200.0, -15.0), ll(500.0, -15.0))
+        val flyover = piece(ll(0.0, 0.0), ll(500.0, 0.0))   // unmarked, carries straight on over the junction
+        org.junit.Assert.assertEquals(app.caro.core.nav.LevelHint.STAY_LOW, infer(geo, listOf(flyover, cross), listOf(0.0, 200.0)))
     }
 
     @org.junit.Test
-    fun plainJunctionWithNoBranchGivesNoGuess() {
-        val geo = line(ll(-200.0, 0.0), ll(0.0, 0.0), ll(200.0, 0.0), ll(500.0, 0.0))
-        org.junit.Assert.assertNull(app.caro.core.nav.RoadLevels.infer(app.caro.core.geo.MeasuredLine(geo), 200.0, listOf(app.caro.core.nav.RoadPiece(0, geo), cross), geo))
+    fun routeCrossingWhereThereIsNoJunctionIsTheFlyover() {
+        val geo = listOf(ll(-200.0, 0.0), ll(0.0, 0.0), ll(500.0, 0.0))
+        val slip = piece(ll(0.0, 0.0), ll(100.0, -15.0), ll(500.0, -15.0))
+        org.junit.Assert.assertEquals(app.caro.core.nav.LevelHint.UP, infer(geo, listOf(slip, cross), listOf(0.0)))
+    }
+
+    @org.junit.Test
+    fun trafficLightWithSlipLaneIsNotAFlyover() {
+        // 4-way junction: route meets the cross road; a left-turn slip lane also ends at the cross road.
+        val geo = listOf(ll(-200.0, 0.0), ll(0.0, 0.0), ll(200.0, 0.0), ll(500.0, 0.0))
+        val slipLane = piece(ll(0.0, 0.0), ll(150.0, -12.0), ll(200.0, -14.0))
+        org.junit.Assert.assertNull(infer(geo, listOf(slipLane, cross), listOf(0.0, 200.0)))
+    }
+
+    @org.junit.Test
+    fun oppositeCarriagewayIsNotABranch() {
+        val geo = listOf(ll(-200.0, 0.0), ll(0.0, 0.0), ll(200.0, 0.0), ll(500.0, 0.0))
+        val otherSide = piece(ll(500.0, 12.0), ll(-200.0, 12.0))   // divided road, traffic the other way
+        org.junit.Assert.assertNull(infer(geo, listOf(otherSide, cross), listOf(0.0, 200.0)))
+    }
+
+    @org.junit.Test
+    fun roadCutOffAndReappearingAcrossTheRouteMeansWeGoOverIt() {
+        val geo = listOf(ll(-200.0, 0.0), ll(0.0, 0.0), ll(500.0, 0.0))
+        val slip = piece(ll(0.0, 0.0), ll(100.0, -15.0), ll(500.0, -15.0))
+        val west = piece(ll(200.0, -200.0), ll(200.0, -25.0))   // stops short of the route...
+        val east = piece(ll(200.0, 20.0), ll(200.0, 200.0))     // ...and carries on 45 m later
+        org.junit.Assert.assertEquals(app.caro.core.nav.LevelHint.UP, infer(geo, listOf(slip, west, east), listOf(0.0)))
     }
 
     @org.junit.Test

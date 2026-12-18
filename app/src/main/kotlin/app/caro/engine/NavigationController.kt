@@ -100,6 +100,7 @@ class NavigationController(
     /** Starts guidance for one or more legs (multi-stop trips run leg by leg). */
     fun startNavigation(legs: List<Leg>, mode: RouteMode, weather: String?) {
         if (legs.isEmpty()) return
+        CrashLog.note("start navigation: ${legs.size} leg(s)")
         pendingLegs.clear(); pendingLegs.addAll(legs.drop(1))
         currentMode = mode; currentWeather = weather
         beginLeg(legs.first(), first = true)
@@ -160,6 +161,7 @@ class NavigationController(
     }
 
     private fun activate(e: RouteEvaluation) {
+        CrashLog.note("route active: ${(e.route.distanceM / 1000).toInt()} km, ${e.route.maneuvers.size} turns, ${e.route.splits.size} splits")
         tracker = RouteTracker(e.route, e); planner = AlertPlanner(e.route, e); scheduler = RecheckScheduler(e.route)
         guesses.clear()
         structures?.let { st ->
@@ -171,6 +173,7 @@ class NavigationController(
     fun onFix(fix: Fix) {
         // A bad fix or a bug in one update must never end the drive.
         try { handleFix(fix) } catch (e: Throwable) {
+            CrashLog.caught("onFix", e)
             if (e is OutOfMemoryError) System.gc()
             _ui.update { it.copy(lastCheckSummary = "Skipped a GPS update (${e.javaClass.simpleName})") }
         }
@@ -185,7 +188,16 @@ class NavigationController(
             val box = p.levelArea(at)
             val pieces = if (probe == null) emptyList() else runCatching { probe(box.south, box.west, box.north, box.east) }.getOrDefault(emptyList())
             val call = p.checkLevel(at, pieces, nowMs, records)
-            if (call?.source == app.caro.core.nav.LevelSource.GUESS) guesses[at] = Triple(p.spotAt(at), call.hint, _ui.value.nav?.currentRoad.orEmpty())
+            if (call?.source == app.caro.core.nav.LevelSource.GUESS) {
+                val spot = p.spotAt(at); val road = _ui.value.nav?.currentRoad.orEmpty()
+                guesses[at] = Triple(spot, call.hint, road)
+                CrashLog.note("flyover guess ${call.hint} at +${(at - alongM).toInt()} m")
+                // Every guess goes to the shared database so the nightly map check can confirm or clear it for everyone.
+                scope.launch(Dispatchers.IO) {
+                    val s = settings.current()
+                    if (s.shareAnonymous && s.consentGiven) runCatching { structures?.reportFlag(driverHash(settings.ensureDriverId()), spot, call.hint.name, road.ifBlank { null }) }
+                }
+            }
         }
     }
 
@@ -256,6 +268,7 @@ class NavigationController(
         val dest = destination ?: return
         if (recheckJob?.isActive == true) return
         _ui.update { it.copy(rechecking = true) }
+        CrashLog.note(if (forced) "off route: re-routing" else "periodic route check")
         if (forced) speak(Alert("reroute${fix.timeMs / 10000}", AlertKind.REROUTE, "Off route. Finding the best way from here."))
         recheckJob = scope.launch {
             try {
@@ -265,6 +278,7 @@ class NavigationController(
                 val plan = routing.plan(fix.position, dest, System.currentTimeMillis(), s.mode, s.prefs, driverHash(settings.ensureDriverId()), s.calibration.ratio, wanted)
                 val best = plan.ranked.firstOrNull() ?: return@launch
                 val now = java.time.LocalTime.now().withNano(0).withSecond(0)
+                CrashLog.note("route check got ${plan.ranked.size} candidates")
                 if (forced) {
                     activate(best.evaluation)
                     _ui.update { it.copy(route = best.evaluation, reroutes = it.reroutes + 1, suggestion = null,
@@ -286,6 +300,7 @@ class NavigationController(
             } catch (e: kotlinx.coroutines.CancellationException) { throw e
             } catch (e: Throwable) {
                 // Never let a failed re-check end the drive (no signal, server down, low memory): keep guiding on the current route.
+                CrashLog.caught("recheck", e)
                 if (e is OutOfMemoryError) System.gc()
                 val offline = e is java.io.IOException
                 _ui.update { it.copy(lastCheckSummary = if (offline) "No internet: can't re-route right now, keep following the map" else "Route check failed (${e.javaClass.simpleName}); keeping current route") }
@@ -324,6 +339,7 @@ class NavigationController(
     fun stopFromNotification() { finish() }
 
     fun finish() {
+        CrashLog.note("drive finished")
         closeJourney()
         pendingLegs.clear()
         tracker = null; planner = null; scheduler = null; destination = null; lastPos = null

@@ -1,5 +1,7 @@
 package app.caro.ui
 
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.getValue
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
@@ -110,7 +112,7 @@ fun NavOverlay(d: DriveUi, following: Boolean, viewMode: ViewMode, onToggleView:
     if (inPip) { PipOverlay(d); return }
     androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxSize()) {
         // Sideways: keep the instruction card on the left so the road ahead stays visible.
-        val wide = maxWidth > maxHeight && maxWidth > 560.dp
+        val wide = maxWidth > 560.dp   // sideways phones and any tablet: card left, trip bar right
         val cardWidth = if (wide) Modifier.width(minOf(maxWidth * 0.48f, 460.dp)) else Modifier.fillMaxWidth()
         Column(Modifier.statusBarsPadding().padding(10.dp).then(cardWidth)) {
             if (d.mode == DriveMode.NAVIGATING) {
@@ -152,9 +154,13 @@ fun NavOverlay(d: DriveUi, following: Boolean, viewMode: ViewMode, onToggleView:
                 }
             }
             // Pre-alerts: lane changes, sharp bends, slow traffic, re-routes.
-            AnimatedVisibility(d.banner != null && d.banner.kind in setOf(AlertKind.LANE, AlertKind.BEND, AlertKind.TRAFFIC, AlertKind.REROUTE),
-                enter = slideInVertically(), exit = slideOutVertically()) {
-                val b = d.banner!!
+            // The banner keeps showing its last text while it slides away (the alert itself is already cleared by then;
+            // reading d.banner during the exit animation was the crash in the 18 Dec test drive).
+            val shown = d.banner?.takeIf { it.kind in setOf(AlertKind.LANE, AlertKind.BEND, AlertKind.TRAFFIC, AlertKind.REROUTE) }
+            var lastBanner by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(shown) }
+            if (shown != null) lastBanner = shown
+            AnimatedVisibility(shown != null, enter = slideInVertically(), exit = slideOutVertically()) {
+                val b = shown ?: lastBanner ?: return@AnimatedVisibility
                 val (bg, icon) = when (b.kind) {
                     AlertKind.BEND -> Color(0xFFF28705) to Icons.Filled.Warning
                     AlertKind.TRAFFIC -> Color(0xFFE5462E) to Icons.Filled.Traffic
