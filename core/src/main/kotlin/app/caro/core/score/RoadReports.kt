@@ -18,6 +18,9 @@ enum class ReportKind(val label: String, val spoken: String) {
 /** A live report near the route: [reports] drivers, newest [ageMin] minutes ago. Speed cameras are permanent. */
 data class RoadReport(val kind: ReportKind, val position: LatLng, val ageMin: Double, val reports: Int = 1)
 
+/** A toll plaza from OpenStreetMap. */
+data class TollPlaza(val position: LatLng, val name: String)
+
 /** A place (about 100 m) where drivers often report jams at this hour of this kind of day. */
 data class JamHotspot(val position: LatLng, val reports: Int, val drivers: Int)
 
@@ -72,6 +75,11 @@ object ReportPenalty {
         return e.copy(predictedS = e.predictedS + extra, p10S = e.p10S + extra * 0.5, p90S = e.p90S + extra * 1.3, costS = e.costS + extra,
             reportPenaltyS = extra, reportNote = note?.second)
     }
+
+    /** Toll plazas the route passes through (within 40 m), in order. */
+    fun tollsOn(route: app.caro.core.geo.MeasuredLine, tolls: List<TollPlaza>): List<Pair<Double, TollPlaza>> =
+        tolls.mapNotNull { t -> onRoute(route, t.position, 40.0)?.let { it to t } }.sortedBy { it.first }
+            .fold(ArrayList<Pair<Double, TollPlaza>>()) { acc, x -> if (acc.isEmpty() || x.first - acc.last().first > 300) acc += x; acc }
 
     fun ago(min: Double): String = when {
         min < 1.5 -> "just now"

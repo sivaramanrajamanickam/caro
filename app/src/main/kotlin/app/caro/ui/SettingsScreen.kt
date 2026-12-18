@@ -91,6 +91,9 @@ fun SettingsScreen(vm: MainViewModel, onBack: () -> Unit) {
                 TextButton(onClick = vm::updatePlacesNow, enabled = !ps.busy) { Text(if (ps.installed) "Check for update now" else "Download now") }
             }
 
+            Section("Emergency button (SOS)")
+            SosSettingsPanel(vm, s.sos)
+
             Section("Offline maps")
             val maps by vm.savedMaps.collectAsState()
             LaunchedEffect(Unit) { vm.refreshSavedMaps() }
@@ -210,4 +213,49 @@ fun SettingsScreen(vm: MainViewModel, onBack: () -> Unit) {
 
 @Composable private fun Field(label: String, v: String, f: (String) -> Unit) {
     OutlinedTextField(v, f, label = { Text(label) }, singleLine = true, modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp))
+}
+
+@Composable
+private fun SosSettingsPanel(vm: MainViewModel, sos: app.caro.data.SosSettings) {
+    var token by remember(sos.telegramToken) { mutableStateOf(sos.telegramToken) }
+    var chat by remember(sos.telegramChatId) { mutableStateOf(sos.telegramChatId) }
+    var wa by remember(sos.whatsapp) { mutableStateOf(sos.whatsapp) }
+    var msg by remember(sos.message) { mutableStateOf(sos.message) }
+    var chats by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
+    fun current() = sos.copy(telegramToken = token, telegramChatId = chat, whatsapp = wa, message = msg)
+    Text("The red SOS button counts down 5 seconds (tap Cancel if it was a mistake), then sends your location and keeps sharing it. " +
+        "These details stay only on this phone.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    Text("Telegram (fully automatic, live location on a map)", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 8.dp))
+    Text("1. In Telegram, open @BotFather, send /newbot and follow the steps. Copy the token it gives you.\n" +
+        "2. Open your new bot and press Start (or add it to a family group).\n3. Paste the token below and tap Find my chat.",
+        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    Field("Bot token", token) { token = it }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        OutlinedTextField(chat, { chat = it }, label = { Text("Chat id") }, singleLine = true, modifier = Modifier.weight(1f))
+        TextButton(onClick = { vm.findTelegramChats(token) { found -> chats = found; if (found.size == 1) chat = found.first().first } }, enabled = token.isNotBlank()) { Text("Find my chat") }
+    }
+    if (chats.size > 1) Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        chats.forEach { (id, name) -> androidx.compose.material3.FilterChip(selected = chat == id, onClick = { chat = id }, label = { Text(name) }) }
+    }
+    Text("WhatsApp (opens the chat with your location ready; you tap Send)", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 8.dp))
+    Field("WhatsApp number, e.g. 60123456789", wa) { wa = it }
+    Field("Message", msg) { msg = it }
+    Text("Share for", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 6.dp))
+    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        listOf(5, 10, 15, 30).forEach { m -> androidx.compose.material3.FilterChip(selected = sos.minutes == m, onClick = { vm.setSos(current().copy(minutes = m)) }, label = { Text("$m min") }) }
+    }
+    Text("Update every", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 6.dp))
+    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        listOf(30 to "30 s", 60 to "1 min", 120 to "2 min").forEach { (sec, l) -> androidx.compose.material3.FilterChip(selected = sos.everySeconds == sec, onClick = { vm.setSos(current().copy(everySeconds = sec)) }, label = { Text(l) }) }
+    }
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 6.dp)) {
+        androidx.compose.material3.Button(onClick = { vm.setSos(current()) }) { Text("Save") }
+        TextButton(onClick = { vm.setSos(current()); vm.testTelegram(current()) }, enabled = token.isNotBlank() && chat.isNotBlank()) { Text("Send Telegram test") }
+    }
+    Text(when {
+        sos.telegramReady && sos.whatsappReady -> "Ready: Telegram (automatic) and WhatsApp"
+        sos.telegramReady -> "Ready: Telegram (automatic)"
+        sos.whatsappReady -> "Ready: WhatsApp (you tap Send)"
+        else -> "Not set up yet"
+    }, style = MaterialTheme.typography.labelMedium, color = if (sos.anyReady) Good else MaterialTheme.colorScheme.error)
 }

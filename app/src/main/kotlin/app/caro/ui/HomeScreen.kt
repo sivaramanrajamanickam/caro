@@ -118,7 +118,8 @@ fun HomeScreen(vm: MainViewModel) {
                 onToggleView = { viewMode = viewMode.next(); map?.follow(viewMode); following = true },
                 onRecenter = { map?.follow(viewMode); following = true },
                 onEnd = vm::endDrive, onAccept = { vm.c.navigation.acceptSuggestion() }, onDecline = { vm.c.navigation.declineSuggestion() },
-                inPip = inPip, onPip = (ctx as? app.caro.MainActivity)?.let { a -> { a.enterPip() } }, onReport = vm::beginReport)
+                inPip = inPip, onPip = (ctx as? app.caro.MainActivity)?.let { a -> { a.enterPip() } }, onReport = vm::beginReport, sos = { SosButton(vm) })
+            if (!inPip) Box(Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 120.dp).panelWidth()) { SosBanner(vm) }
             if (reportAt != null && !inPip) Box(Modifier.align(Alignment.BottomCenter).panelWidth().navigationBarsPadding()) {
                 ReportPanel(onPick = vm::sendReport, onClose = vm::cancelReport)
             }
@@ -158,6 +159,7 @@ fun HomeScreen(vm: MainViewModel) {
                     Spacer(Modifier.weight(1f))
                     Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         // Preview the driving view without starting navigation: tap cycles 3D / 2D heading-up / north-up / free map.
+                        SosButton(vm)
                         MapButton(Icons.Filled.Campaign, "Report", "Report something on the road", vm::beginReport, tint = Color(0xFFE5462E))
                         MapButton(browseView?.icon() ?: FreeMapIcon, browseView?.word() ?: "Free", "Map view, tap to change", {
                             browseView = when (browseView) { null -> ViewMode.DRIVE_3D; ViewMode.NORTH_UP -> null; else -> browseView!!.next() }
@@ -176,6 +178,7 @@ fun HomeScreen(vm: MainViewModel) {
         if (reportAt != null) Box(Modifier.align(Alignment.BottomCenter).panelWidth().navigationBarsPadding()) {
             ReportPanel(onPick = vm::sendReport, onClose = vm::cancelReport)
         }
+        Box(Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 70.dp).panelWidth()) { SosBanner(vm) }
     }
 }
 

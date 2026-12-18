@@ -318,6 +318,49 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         runCatching { c.roadReports.reports(p.lat - 0.15, p.lon - 0.15, p.lat + 0.15, p.lon + 0.15) }
     }
 
+    // ---------- emergency button ----------
+
+    /** Seconds left before an emergency share goes out (null = no countdown). */
+    private val _sosCountdown = MutableStateFlow<Int?>(null); val sosCountdown = _sosCountdown.asStateFlow()
+    val sosActive = app.caro.location.EmergencyService.active
+    val sosStatus = app.caro.location.EmergencyService.status
+    private var sosJob: kotlinx.coroutines.Job? = null
+
+    /** Press SOS: 5-second countdown (tap Cancel if it was a mistake), then share. */
+    fun pressSos() {
+        if (sosJob?.isActive == true || sosActive.value) return
+        sosJob = viewModelScope.launch {
+            val sos = c.settings.current().sos
+            if (!sos.anyReady) { _toast.value = "Set up the emergency contact first: Settings > Emergency button"; go(Screen.SETTINGS); return@launch }
+            for (i in 5 downTo 1) { _sosCountdown.value = i; kotlinx.coroutines.delay(1000) }
+            _sosCountdown.value = null
+            sosNow()
+        }
+    }
+    fun cancelSos() { sosJob?.cancel(); _sosCountdown.value = null }
+    private suspend fun sosNow() {
+        val ctx = getApplication<Application>()
+        val sos = c.settings.current().sos
+        app.caro.location.EmergencyService.start(ctx)
+        val fix = c.navigation.ui.value.lastFix ?: _location.value
+        // WhatsApp must be opened from the screen (it never lets an app send by itself): message ready, you tap Send.
+        if (sos.whatsappReady && fix != null) app.caro.location.EmergencyService.openWhatsApp(ctx, fix, sos)
+        _toast.value = if (sos.telegramReady) "Emergency location sent to Telegram; live updates for ${sos.minutes} min" else "WhatsApp opened with your location: tap Send"
+    }
+    fun stopSos() = app.caro.location.EmergencyService.stop(getApplication())
+
+    fun setSos(v: app.caro.data.SosSettings) = viewModelScope.launch { c.settings.setSos(v) }
+    /** After you message your bot (or add it to a group), finds the chat to send to. */
+    fun findTelegramChats(token: String, onFound: (List<Pair<String, String>>) -> Unit) = viewModelScope.launch {
+        runCatching { app.caro.net.Telegram(token.trim()).findChats() }
+            .onSuccess { if (it.isEmpty()) _toast.value = "No chats yet: open your bot in Telegram, press Start or send it any message, then try again" else onFound(it) }
+            .onFailure { _toast.value = "Telegram: ${it.message?.take(80)} (check the bot token)" }
+    }
+    fun testTelegram(s: app.caro.data.SosSettings) = viewModelScope.launch {
+        runCatching { app.caro.net.Telegram(s.telegramToken).sendText(s.telegramChatId, "CARO test: emergency messages will arrive here.") }
+            .onSuccess { _toast.value = "Test message sent to Telegram" }.onFailure { _toast.value = "Telegram: ${it.message?.take(80)}" }
+    }
+
     fun endDrive() { c.navigation.finish(); startBrowsingLocation(); _toast.value = "Trip saved. CARO will learn from it shortly." }
 
     // ---------- favourites ----------

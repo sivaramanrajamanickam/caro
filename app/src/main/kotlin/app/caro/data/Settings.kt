@@ -56,6 +56,7 @@ data class CaroSettings(
     val alertLanes: Boolean,
     val server: ServerConfig,
     val theme: String = "auto",   // auto | day | night
+    val sos: SosSettings = SosSettings(),
     val driving: app.caro.core.learn.DrivingProfile = app.caro.core.learn.DrivingProfile(),
     val whatIfEnabled: Boolean = true,      // show the "what if I average X km/h" tool
     val whatIfKmh: Int = 40,
@@ -80,6 +81,12 @@ class SettingsRepo(private val ctx: Context) {
         val calOn = booleanPreferencesKey("cal_on")
         val weekend = stringPreferencesKey("weekend")
         val theme = stringPreferencesKey("theme")
+        val sosTgToken = stringPreferencesKey("sos_tg_token")
+        val sosTgChat = stringPreferencesKey("sos_tg_chat")
+        val sosWa = stringPreferencesKey("sos_wa")
+        val sosMinutes = intPreferencesKey("sos_minutes")
+        val sosEvery = intPreferencesKey("sos_every_s")
+        val sosText = stringPreferencesKey("sos_text")
         val whatIfOn = booleanPreferencesKey("whatif_on")
         val placesOn = booleanPreferencesKey("places_on")
         val orientation = stringPreferencesKey("orientation")
@@ -122,6 +129,8 @@ class SettingsRepo(private val ctx: Context) {
         prefs = PersonalPrefs(p[K.avoidTolls] ?: false, p[K.avoidMotorways] ?: false, p[K.reliability] ?: 0.5, p[K.fewerTurns] ?: false, p[K.avoidMinor] ?: false),
         voice = p[K.voice] ?: true,
         theme = p[K.theme] ?: "auto",
+        sos = SosSettings(p[K.sosTgToken].orEmpty(), p[K.sosTgChat].orEmpty(), p[K.sosWa].orEmpty(), p[K.sosMinutes] ?: 10, p[K.sosEvery] ?: 60,
+            p[K.sosText] ?: SosSettings.DEFAULT_TEXT),
         whatIfEnabled = p[K.whatIfOn] ?: true,
         whatIfKmh = p[K.whatIfKmh] ?: 40,
         placesEnabled = p[K.placesOn] ?: false,
@@ -170,10 +179,33 @@ class SettingsRepo(private val ctx: Context) {
     suspend fun setDisplay(orientation: String, pipAuto: Boolean) = ctx.store.edit { it[K.orientation] = orientation; it[K.pipAuto] = pipAuto }
     suspend fun setPlaces(on: Boolean, wifiOnly: Boolean, months: Int) = ctx.store.edit { it[K.placesOn] = on; it[K.placesWifi] = wifiOnly; it[K.placesMonths] = months }
     suspend fun setWhatIf(on: Boolean, kmh: Int) = ctx.store.edit { it[K.whatIfOn] = on; it[K.whatIfKmh] = kmh }
+    suspend fun setSos(v: SosSettings) = ctx.store.edit {
+        it[K.sosTgToken] = v.telegramToken.trim(); it[K.sosTgChat] = v.telegramChatId.trim(); it[K.sosWa] = v.whatsapp.trim()
+        it[K.sosMinutes] = v.minutes; it[K.sosEvery] = v.everySeconds; it[K.sosText] = v.message
+    }
     suspend fun setTheme(v: String) = ctx.store.edit { it[K.theme] = v }
     suspend fun setAlerts(bends: Boolean, traffic: Boolean, lanes: Boolean) = ctx.store.edit { it[K.bends] = bends; it[K.traffic] = traffic; it[K.lanes] = lanes }
     suspend fun setServer(osrm: String, photon: String, weather: String, tiles: String, sbUrl: String, sbKey: String) = ctx.store.edit {
         it[K.osrm] = osrm.trim(); it[K.photon] = photon.trim(); it[K.weather] = weather.trim(); it[K.tiles] = tiles.trim()
         it[K.sbUrl] = sbUrl.trim(); it[K.sbKey] = sbKey.trim()
     }
+}
+
+/**
+ * Emergency button settings. Kept only on this phone (never uploaded).
+ * Telegram: a bot you create with @BotFather (token) + your chat or group id -> fully automatic live location.
+ * WhatsApp: a number in international form (60123456789) -> opens the chat with the message ready; you tap Send.
+ */
+data class SosSettings(
+    val telegramToken: String = "",
+    val telegramChatId: String = "",
+    val whatsapp: String = "",
+    val minutes: Int = 10,
+    val everySeconds: Int = 60,
+    val message: String = DEFAULT_TEXT,
+) {
+    val telegramReady get() = telegramToken.isNotBlank() && telegramChatId.isNotBlank()
+    val whatsappReady get() = whatsapp.filter { it.isDigit() }.length >= 9
+    val anyReady get() = telegramReady || whatsappReady
+    companion object { const val DEFAULT_TEXT = "EMERGENCY: I need help. My location (from CARO):" }
 }

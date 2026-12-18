@@ -392,4 +392,13 @@ class SupabaseClient(private val server: () -> ServerConfig) {
                 o["reports"]?.jsonPrimitive?.intOrNull ?: 1, o["drivers"]?.jsonPrimitive?.intOrNull ?: 1)
         }
     }
+
+    suspend fun tollPlazas(s: Double, w: Double, n: Double, e: Double): List<app.caro.core.score.TollPlaza> {
+        val body = buildJsonObject { put("s", s); put("w", w); put("n", n); put("e", e) }
+        return Http.json.parseToJsonElement(Http.post("${base()}/rpc/tolls_in_box", body.toString(), headers())).jsonArray.mapNotNull { el ->
+            val o = el.jsonObject
+            app.caro.core.score.TollPlaza(app.caro.core.geo.LatLng(o["lat"]?.jsonPrimitive?.doubleOrNull ?: return@mapNotNull null,
+                o["lon"]?.jsonPrimitive?.doubleOrNull ?: return@mapNotNull null), o["name"]?.jsonPrimitive?.content.orEmpty())
+        }
+    }
 }

@@ -152,6 +152,8 @@ class AlertPlanner(private val route: CandidateRoute, private val evaluation: Ro
 
     /** Live drivers' reports (accident, jam, flood, police, speed camera, hazard) near the route; refreshed every few minutes. */
     @Volatile var reports: List<app.caro.core.score.RoadReport> = emptyList()
+    /** Toll plazas on the route (distance along, plaza); set once when the route starts. */
+    @Volatile var tolls: List<Pair<Double, app.caro.core.score.TollPlaza>> = emptyList()
 
     // ---- flyover / underpass hints (filled in from drivers' answers and the map tiles as the car approaches) ----
     private val levelHints = java.util.concurrent.ConcurrentHashMap<Int, LevelCall>()
@@ -253,6 +255,12 @@ class AlertPlanner(private val route: CandidateRoute, private val evaluation: Ro
             if (d > warnAt || d < 60) continue
             val age = if (r.kind == app.caro.core.score.ReportKind.SPEEDCAM) "" else ", reported ${app.caro.core.score.ReportPenalty.ago(r.ageMin)}"
             fire(out, key, AlertKind.REPORT, "${r.kind.spoken} ahead in ${Instructions.distance(d)}$age")
+        }
+        // Toll plazas: a heads-up to get the card ready.
+        for ((at, t) in tolls) {
+            val d = at - state.distanceAlongM
+            if (d < 100 || d > maxOf(1000.0, v * 50)) continue
+            fire(out, "toll${at.toInt()}", AlertKind.REPORT, "Toll plaza ahead in ${Instructions.distance(d)}" + (t.name.takeIf { it.isNotBlank() }?.let { ": $it" } ?: ""))
         }
         // Sharp bends that are not junction turns.
         for (b in bends) {

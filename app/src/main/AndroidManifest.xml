@@ -47,6 +47,11 @@
         </activity>
 
         <service
+            android:name=".location.EmergencyService"
+            android:exported="false"
+            android:foregroundServiceType="location" />
+
+        <service
             android:name=".location.TrackingService"
             android:exported="false"
             android:foregroundServiceType="location" />

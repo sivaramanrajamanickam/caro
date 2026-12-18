@@ -328,3 +328,26 @@ class ReportTests {
         org.junit.Assert.assertTrue(texts.first(), texts.first().startsWith("Accident ahead"))
     }
 }
+
+class TollTests {
+    @org.junit.Test
+    fun tollOnRouteIsCountedOnceAndAnnounced() {
+        val n = 41
+        val pts = (0 until n).map { Fixtures.offset(Fixtures.KL, it * 50.0, 0.0) }
+        val steps = listOf(Fixtures.Step(0, "depart", null, "Jalan A"), Fixtures.Step(40, "arrive", null, "Jalan A"))
+        val r = app.caro.core.osrm.OsrmParser.parseRoutes(Fixtures.osrmJson(pts, (0 until n).map { 100L + it }, List(n - 1) { 15.0 }, emptySet(), steps), "t").single()
+        val plazas = listOf(app.caro.core.score.TollPlaza(Fixtures.offset(Fixtures.KL, 1500.0, 10.0), "Plaza Tol A"),
+            app.caro.core.score.TollPlaza(Fixtures.offset(Fixtures.KL, 1520.0, -10.0), "Plaza Tol A"),   // other side of the same plaza
+            app.caro.core.score.TollPlaza(Fixtures.offset(Fixtures.KL, 900.0, 300.0), "Far away"))
+        val on = app.caro.core.score.ReportPenalty.tollsOn(r.line, plazas)
+        org.junit.Assert.assertEquals(1, on.size)
+        val tracker = app.caro.core.nav.RouteTracker(r, null); val planner = app.caro.core.nav.AlertPlanner(r, null)
+        planner.tolls = on
+        val texts = ArrayList<String>(); var t = 0L
+        for (x in 0..1400 step 20) {
+            val st = tracker.update(app.caro.core.nav.Fix(t, Fixtures.offset(Fixtures.KL, x.toDouble(), 0.0), 5.0, 14.0, 90.0)); t += 1400
+            planner.alerts(st).filter { "Toll" in it.text }.forEach { texts += it.text }
+        }
+        org.junit.Assert.assertEquals(texts.toString(), listOf("Toll plaza ahead in 1 km: Plaza Tol A").size, texts.size)
+    }
+}

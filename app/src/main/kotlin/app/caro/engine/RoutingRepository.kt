@@ -109,6 +109,8 @@ class RoutingRepository(
         rememberSegments(res.routes)
         // Drivers' reports (accidents, jams, floods...) and usual jam spots along all candidates: extra minutes where they are.
         val all = res.routes.flatMap { it.geometry }
+        val tolls = if (all.isEmpty() || roadReports == null) emptyList() else runCatching {
+            roadReports!!.tolls(all.minOf { it.lat }, all.minOf { it.lon }, all.maxOf { it.lat }, all.maxOf { it.lon }) }.getOrDefault(emptyList())
         val (live, spots) = if (all.isEmpty() || roadReports == null) emptyList<app.caro.core.score.RoadReport>() to emptyList() else {
             val s = all.minOf { it.lat }; val w = all.minOf { it.lon }; val n = all.maxOf { it.lat }; val e = all.maxOf { it.lon }
             runCatching { roadReports!!.reports(s, w, n, e) }.getOrDefault(emptyList()) to
@@ -119,6 +121,7 @@ class RoutingRepository(
             val w = ScoreWeights.of(mode, prefs)
             RouteRanker.rank(res.routes.map {
                 app.caro.core.score.ReportPenalty.apply(ev.evaluate(it, departureMs, System.currentTimeMillis(), wx?.condition ?: Condition.NORMAL, know, w, paceRatio), live, spots)
+                    .let { e -> if (tolls.isEmpty()) e else e.copy(tollPlazas = app.caro.core.score.ReportPenalty.tollsOn(e.route.line, tolls).size) }
             }, mode)
         }
         return PlanResult(ranked, wx, res.requests, res.rejected, counts.first, counts.second, System.currentTimeMillis() - t0)

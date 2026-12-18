@@ -99,6 +99,8 @@ class NavigationController(
         reportsJob?.cancel()
         val g = e.route.geometry; if (g.isEmpty()) return
         reportsJob = scope.launch {
+            val tolls = runCatching { repo.tolls(g.minOf { it.lat }, g.minOf { it.lon }, g.maxOf { it.lat }, g.maxOf { it.lon }) }.getOrDefault(emptyList())
+            planner?.tolls = app.caro.core.score.ReportPenalty.tollsOn(e.route.line, tolls)
             while (true) {
                 val list = runCatching { repo.reports(g.minOf { it.lat }, g.minOf { it.lon }, g.maxOf { it.lat }, g.maxOf { it.lon }) }.getOrDefault(emptyList())
                 planner?.reports = list

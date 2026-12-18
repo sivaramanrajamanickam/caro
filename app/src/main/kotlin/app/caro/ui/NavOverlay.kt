@@ -109,7 +109,7 @@ private fun LaneRow(lanes: List<Lane>) {
 
 @Composable
 fun NavOverlay(d: DriveUi, following: Boolean, viewMode: ViewMode, onToggleView: () -> Unit, onRecenter: () -> Unit, onEnd: () -> Unit, onAccept: () -> Unit, onDecline: () -> Unit,
-               inPip: Boolean = false, onPip: (() -> Unit)? = null, onReport: (() -> Unit)? = null) {
+               inPip: Boolean = false, onPip: (() -> Unit)? = null, onReport: (() -> Unit)? = null, sos: (@Composable () -> Unit)? = null) {
     if (inPip) { PipOverlay(d); return }
     androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxSize()) {
         // Sideways: keep the instruction card on the left so the road ahead stays visible.
@@ -194,6 +194,7 @@ fun NavOverlay(d: DriveUi, following: Boolean, viewMode: ViewMode, onToggleView:
         Column(Modifier.align(if (wide) Alignment.BottomEnd else Alignment.BottomCenter).then(if (wide) Modifier.width(minOf(maxWidth * 0.5f, 480.dp)) else Modifier.fillMaxWidth())) {
             Row(Modifier.align(Alignment.End).padding(14.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 // Small floating window, so you can use WhatsApp/music and still see the next turn.
+                sos?.invoke()
                 // Report (accident, jam, police...): first of two taps.
                 if (onReport != null) MapButton(Icons.Filled.Campaign, "Report", "Report something on the road", onReport, tint = Color(0xFFE5462E))
                 // Small floating window, so you can use WhatsApp/music and still see the next turn.

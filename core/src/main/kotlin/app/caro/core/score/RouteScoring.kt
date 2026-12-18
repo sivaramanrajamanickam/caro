@@ -66,6 +66,8 @@ data class RouteEvaluation(
     val reportPenaltyS: Double = 0.0,
     /** e.g. "Accident reported 8 min ago" (shown on the route card). */
     val reportNote: String? = null,
+    /** Toll plazas on this route (from OpenStreetMap). */
+    val tollPlazas: Int = 0,
 ) {
     val etaMs get() = departureMs + (predictedS * 1000).toLong()
 }
