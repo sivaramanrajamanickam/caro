@@ -8,12 +8,17 @@ import app.caro.core.model.ManeuverType
 import app.caro.core.predict.CongestionLevel
 import app.caro.core.score.RouteEvaluation
 
+/** Shape-guess probability needed to keep a flyover guess (database + after-trip question) and to say it while driving. */
+const val GUESS_KEEP = 0.35
+const val GUESS_SAY = 0.75
+
 data class Fix(
     val timeMs: Long,
     val position: LatLng,
     val accuracyM: Double,
     val speedMps: Double?,
     val bearingDeg: Double?,
+    val altitudeM: Double? = null,        // GPS height, when the phone gives one (barometer is read separately)
 )
 
 data class NavState(
@@ -238,6 +243,8 @@ class AlertPlanner(private val route: CandidateRoute, private val evaluation: Ro
 
     fun levelHintAt(alongM: Double): LevelHint? = levelHints[alongM.toInt()]?.hint
     fun levelCallAt(alongM: Double): LevelCall? = levelHints[alongM.toInt()]
+    /** Announced "stay low / stay on top" calls, for checking with the barometer that the driver really did. */
+    fun firmLevelCalls(): Map<Int, LevelCall> = levelHints.filterValues { it.source != LevelSource.GUESS || it.confidence >= GUESS_SAY }
     fun spotAt(alongM: Double): Spot = RoadLevels.spot(route.line, alongM)
 
     /** Junctions/splits 150 m–1.2 km ahead whose flyover question isn't answered yet (retry every 5 s while map tiles load). */
@@ -263,7 +270,12 @@ class AlertPlanner(private val route: CandidateRoute, private val evaluation: Ro
         levelTried[k] = -1
         RoadLevels.decide(route.line, atM, pieces)?.let { return LevelCall(it, LevelSource.MAP).also { c -> levelHints[k] = c } }
         if (RoadLevels.onlyRoadStructures(pieces).any { it.level != 0 }) return null   // the map does tag structures here, just not a split one
-        return RoadLevels.infer(route.line, atM, pieces, route.junctionDistancesM)?.let { LevelCall(it, LevelSource.GUESS).also { c -> levelHints[k] = c } }
+        val seg = route.segments.lastOrNull { it.startDistanceM <= atM - 1 }
+        val bonus = (if ((seg?.baseSpeedKmh ?: 0.0) >= 60) 0.4 else 0.0) + (if ((seg?.endLanes ?: 0) >= 2) 0.2 else 0.0) +
+            (if (seg?.classes?.contains("motorway") == true) 0.2 else 0.0)
+        // Kept from 35% (sent to the shared database, asked after the trip); announced while driving from 75%.
+        return RoadLevels.guess(route.line, atM, pieces, route.junctionDistancesM, bonus)?.takeIf { it.p >= GUESS_KEEP }
+            ?.let { LevelCall(it.hint, LevelSource.GUESS, it.p).also { c -> levelHints[k] = c } }
     }
 
     /** Multi-lane road at this point? (fast road class; lane advice matters most there) */
@@ -272,13 +284,50 @@ class AlertPlanner(private val route: CandidateRoute, private val evaluation: Ro
         return "motorway" in seg.classes || seg.baseSpeedKmh >= 50 || seg.endLanes >= 2
     }
 
+    /**
+     * Maneuver criticality score (0-100): MCS = 25G + 20B + 15R + 20D + 20T, each part 0..1.
+     *  G grade separation (a flyover/underpass call or a silent split right there), B branches at the junction,
+     *  R road hierarchy (ramps, forks, motorways, fast roads), D detour if missed (10 km = 1),
+     *  T the next decision coming quickly after this one. A busy junction where a miss costs little scores low;
+     *  a flyover exit with a long detour scores high. Weights are starting values, to be tuned on real drives.
+     */
+    fun criticality(m: Maneuver): Double {
+        val at = m.distanceAlongM
+        val g = when {
+            levelHints.any { (k, c) -> kotlin.math.abs(k - at) < 150 && (c.source != LevelSource.GUESS || c.confidence >= GUESS_SAY) } -> 1.0
+            levelHints.keys.any { kotlin.math.abs(it - at) < 150 } || route.splits.any { kotlin.math.abs(it.distanceAlongM - at) < 150 } -> 0.5
+            else -> 0.0
+        }
+        val seg = route.segments.firstOrNull { kotlin.math.abs(it.endDistanceM - at) < 25 }
+        val b = (((seg?.endArms ?: 3) - 2) / 4.0).coerceIn(0.0, 1.0)
+        val r = when {
+            m.type in setOf(ManeuverType.ON_RAMP, ManeuverType.OFF_RAMP, ManeuverType.FORK) || seg?.classes?.contains("motorway") == true -> 1.0
+            (seg?.baseSpeedKmh ?: 0.0) >= 60 -> 0.5
+            else -> 0.0
+        }
+        val d = ((missedCostM[at.toInt()] ?: 0.0) / 10_000.0).coerceIn(0.0, 1.0)
+        val next = route.maneuvers.firstOrNull { it.distanceAlongM > at + 1 && it.type != ManeuverType.ARRIVE }
+        val t = next?.let { val gap = it.distanceAlongM - at; if (gap < 300) 1.0 else if (gap < 600) 0.5 else 0.0 } ?: 0.0
+        return 25 * g + 20 * b + 15 * r + 20 * d + 20 * t
+    }
+
     fun alerts(state: NavState): List<Alert> {
         val out = ArrayList<Alert>()
         val v = (state.speedKmh / 3.6).coerceAtLeast(8.0)   // m/s, floor for slow city driving
         val m = state.nextManeuver
+        // Confirmation after a critical decision: the driver knows at once they took the right road.
+        route.maneuvers.lastOrNull { it.distanceAlongM < state.distanceAlongM }?.let { done ->
+            val past = state.distanceAlongM - done.distanceAlongM
+            if (!state.offRoute && past in 120.0..400.0 && criticality(done) >= 65)
+                fire(out, "ok${done.distanceAlongM.toInt()}", AlertKind.MANEUVER_FAR, "Good, you're on the right road" +
+                    (done.roadName.takeIf { it.isNotBlank() }?.let { " to $it" } ?: "") + ".")
+        }
         if (m != null && m.type != ManeuverType.DEPART) {
             val d = state.distanceToManeuverM
-            val far = maxOf(600.0, v * 35); val mid = maxOf(200.0, v * 14); val now = maxOf(40.0, v * 4.5)
+            // Warning distance W = v x t + safety: t grows with how critical this decision is.
+            val crit = criticality(m)
+            val far = when { crit >= 65 -> maxOf(1300.0, v * 60); crit >= 40 -> maxOf(900.0, v * 45); else -> maxOf(600.0, v * 35) }
+            val mid = maxOf(200.0, v * 14); val now = maxOf(40.0, v * 4.5)
             val key = "${m.distanceAlongM.toInt()}"
             val text = Instructions.text(m)
             when {
@@ -319,9 +368,9 @@ class AlertPlanner(private val route: CandidateRoute, private val evaluation: Ro
         }
         // Flyover / underpass: say plainly whether to go up, stay low, or take the underpass.
         for ((k, call) in levelHints) {
-            // Shape guesses are never announced while driving (too many wrong ones). They are only checked later
-            // against the full map's road connections; drivers' answers and the map's own bridge tags are announced.
-            if (call.source == LevelSource.GUESS) continue
+            // Shape guesses are announced only when quite sure (75%+); weaker ones are collected quietly, asked about
+            // after the trip and checked against the full map's road connections and the phone's height readings.
+            if (call.source == LevelSource.GUESS && call.confidence < GUESS_SAY) continue
             val h = call.hint
             val d = k - state.distanceAlongM
             if (d < 0) continue

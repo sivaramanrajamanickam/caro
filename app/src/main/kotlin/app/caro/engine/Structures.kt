@@ -45,6 +45,12 @@ class Structures(ctx: Context, private val supabase: SupabaseClient) {
         if (supabase.configured) supabase.reportFlag(driverHash, spot, guess, road)
     }
 
+    /** An automatic height reading (barometer or GPS) at a guessed spot: shared as a weaker vote than an answer. */
+    suspend fun measured(driverHash: String, spot: Spot, level: Int, road: String?, source: String) {
+        if (!supabase.configured) return
+        supabase.reportStructure(driverHash, StructureRecord(spot.lat, spot.lon, spot.approachDeg, spot.side, level), road, source)
+    }
+
     fun ask(spot: Spot, guess: LevelHint, roadName: String) {
         val q = _questions.value
         if (q.any { app.caro.core.geo.Geo.distanceM(app.caro.core.geo.LatLng(it.lat, it.lon), app.caro.core.geo.LatLng(spot.lat, spot.lon)) < 40 }) return

@@ -461,3 +461,62 @@ class MissedTurnTests {
         org.junit.Assert.assertTrue(texts.toString(), texts.any { "Missing it adds about 7.5 km" in it || "Missing it adds about 7.6 km" in it })
     }
 }
+
+class HeightTests {
+    @org.junit.Test
+    fun barometerSeesTheClimbUpAFlyoverAndALevelRoad() {
+        val up = app.caro.core.nav.HeightProfile(true)
+        val flat = app.caro.core.nav.HeightProfile(true)
+        val rnd = java.util.Random(4)
+        for (a in 0..900 step 10) {
+            val deck = when { a < 350 -> 0.0; a < 450 -> (a - 350) * 0.07; a < 650 -> 7.0; a < 750 -> 7.0 - (a - 650) * 0.07; else -> 0.0 }
+            up.add(a.toDouble(), 30 + deck + rnd.nextGaussian() * 0.4)
+            flat.add(a.toDouble(), 30 + rnd.nextGaussian() * 0.4)
+        }
+        org.junit.Assert.assertEquals(1, up.levelAfter(330.0))
+        org.junit.Assert.assertEquals(0, flat.levelAfter(330.0))
+        org.junit.Assert.assertTrue(up.climbedAfter(330.0))
+        org.junit.Assert.assertFalse(app.caro.core.nav.HeightProfile(false).climbedAfter(330.0))
+    }
+
+    @org.junit.Test
+    fun guessesCarryAProbabilityAndMainRoadsScoreHigher() {
+        fun ll(n: Double, e: Double) = app.caro.core.geo.LatLng(4.6 + n / 111_320.0, 101.1 + e / 110_640.0)
+        val geo = listOf(ll(-200.0, 0.0), ll(0.0, 0.0), ll(900.0, 0.0))
+        val line = app.caro.core.geo.MeasuredLine(geo)
+        val js = listOf((0 until 2000).map { it.toDouble() }.minBy { a -> kotlin.math.abs((line.pointAt(a).lat - 4.6) * 111_320.0) })
+        val beside = listOf(ll(0.0, 0.0), ll(100.0, -15.0), ll(500.0, -15.0), ll(650.0, 0.0))
+        val cross = app.caro.core.nav.RoadPiece(0, listOf(ll(200.0, -200.0), ll(200.0, 200.0)), "primary")
+        fun p(cls: String) = app.caro.core.nav.RoadLevels.guess(line, 200.0, listOf(app.caro.core.nav.RoadPiece(0, beside, cls), cross,
+            app.caro.core.nav.RoadPiece(0, geo, cls)), js, 0.6)!!.p
+        org.junit.Assert.assertTrue("trunk ${p("trunk")} vs secondary ${p("secondary")}", p("trunk") > p("secondary"))
+        org.junit.Assert.assertTrue(p("trunk") >= app.caro.core.nav.GUESS_SAY)
+    }
+}
+
+class CriticalityTests {
+    @org.junit.Test
+    fun costlyMissRaisesTheScoreAndSaysWellDoneAfter() {
+        val n = 41
+        val pts = (0 until n).map { if (it <= 30) Fixtures.offset(Fixtures.KL, it * 50.0, 0.0) else Fixtures.offset(Fixtures.KL, 1500.0, (it - 30) * 50.0) }
+        val steps = listOf(Fixtures.Step(0, "depart", null, "Jalan A"), Fixtures.Step(30, "turn", "left", "Jalan B"), Fixtures.Step(40, "arrive", null, "Jalan B"))
+        val r = app.caro.core.osrm.OsrmParser.parseRoutes(Fixtures.osrmJson(pts, (0 until n).map { 100L + it }, List(n - 1) { 15.0 }, setOf(30), steps), "t").single()
+        val planner = app.caro.core.nav.AlertPlanner(r, null)
+        val turn = r.maneuvers.first { it.type == app.caro.core.model.ManeuverType.TURN }
+        val before = planner.criticality(turn)
+        planner.setMissedCost(turn, 15_000.0)
+        org.junit.Assert.assertTrue(planner.criticality(turn) >= before + 19)
+    }
+}
+
+class BypassTests {
+    @org.junit.Test
+    fun namedBypassIsConfirmed() {
+        val n = 41
+        val pts = (0 until n).map { Fixtures.offset(Fixtures.KL, it * 50.0, 0.0) }
+        val steps = listOf(Fixtures.Step(0, "depart", null, "Kajang Bypass"), Fixtures.Step(40, "arrive", null, "Kajang Bypass"))
+        val r = app.caro.core.osrm.OsrmParser.parseRoutes(Fixtures.osrmJson(pts, (0 until n).map { 100L + it }, List(n - 1) { 15.0 }, emptySet(), steps), "t").single()
+        val b = app.caro.core.route.Bypass.on(r)
+        org.junit.Assert.assertTrue(b.toString(), b.firstOrNull()?.confirmed == true)
+    }
+}

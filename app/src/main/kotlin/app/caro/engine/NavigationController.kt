@@ -186,10 +186,53 @@ class NavigationController(
         am.isLowRamDevice || mi.totalMem < 4L * 1024 * 1024 * 1024
     }
 
+    private val barometer by lazy { app.caro.location.Barometer(ctx) }
+    private var heights: app.caro.core.nav.HeightProfile? = null
+    private val wrongLevelSaid = HashSet<Int>()
+
+    /**
+     * Real 3D from the phone: height along the route (barometer, or GPS height when there is none).
+     *  - After passing a guessed flyover, a clear climb (or dip) is recorded automatically in the shared database
+     *    (barometer 0.8 vote, GPS 0.3), so the database grows without anyone answering questions.
+     *  - Where CARO said "stay low" but the barometer shows the car climbing, the driver went up the flyover by
+     *    mistake: re-route at once instead of waiting until the roads are far apart.
+     */
+    private fun trackHeight(fix: Fix, state: app.caro.core.nav.NavState) {
+        val h = heights ?: return
+        if (state.offRoute) return
+        val alt = barometer.heightM() ?: if (!h.fromBarometer) fix.altitudeM else null
+        alt?.let { h.add(state.distanceAlongM, it) }
+        val p = planner ?: return
+        for ((at, call) in p.firmLevelCalls()) {
+            val since = state.distanceAlongM - at
+            if (since !in 60.0..320.0 || at in wrongLevelSaid) continue
+            if ((call.hint == app.caro.core.nav.LevelHint.STAY_LOW) && h.climbedAfter(at.toDouble())) {
+                wrongLevelSaid += at
+                CrashLog.note("barometer: climbing after stay-low call at $at")
+                speak(Alert("wronglvl$at", AlertKind.REROUTE, "Looks like you went up the flyover. Finding the way from here."))
+                recheck(fix, forced = true)
+            }
+        }
+        for (at in guesses.keys.filter { state.distanceAlongM > it + 500 }) {
+            val (spot, _, road) = guesses[at] ?: continue
+            val level = h.levelAfter(at) ?: continue          // flat or unsure: leave it to the after-trip question
+            if (level == 0) continue
+            guesses.remove(at)
+            val source = if (h.fromBarometer) "barometer" else "gps-height"
+            CrashLog.note("height check at $at: level $level ($source)")
+            scope.launch(Dispatchers.IO) {
+                val s = settings.current()
+                if (s.shareAnonymous && s.consentGiven) runCatching { structures?.measured(driverHash(settings.ensureDriverId()), spot, level, road.ifBlank { null }, source) }
+            }
+        }
+    }
+
     private fun activate(e: RouteEvaluation) {
         CrashLog.note("route active: ${(e.route.distanceM / 1000).toInt()} km, ${e.route.maneuvers.size} turns, ${e.route.splits.size} splits")
         tracker = RouteTracker(e.route, e); planner = AlertPlanner(e.route, e); scheduler = RecheckScheduler(e.route)
-        guesses.clear()
+        guesses.clear(); wrongLevelSaid.clear()
+        runCatching { barometer.start() }
+        heights = app.caro.core.nav.HeightProfile(runCatching { barometer.available }.getOrDefault(false))
         watchReports(e)
         structures?.let { st ->
             val g = e.route.geometry
@@ -246,7 +289,8 @@ class NavigationController(
     private fun queueQuestions(state: app.caro.core.nav.NavState) {
         val st = structures ?: return
         if (guesses.isEmpty() || state.offRoute) return
-        val passed = guesses.keys.filter { state.distanceAlongM > it + 150 }
+        // Ask only after the height check had its chance (500 m on): a measured climb needs no question.
+        val passed = guesses.keys.filter { state.distanceAlongM > it + 650 }
         if (passed.isEmpty()) return
         scope.launch {
             if (!settings.current().askStructures) return@launch
@@ -277,6 +321,7 @@ class NavigationController(
 
         runCatching { probeLevels(state.distanceAlongM, fix.timeMs) }
         runCatching { checkMissedTurns(state.distanceAlongM) }
+        runCatching { trackHeight(fix, state) }
         runCatching { queueQuestions(state) }
         scope.launch {
             val s = settings.current()
@@ -386,7 +431,8 @@ class NavigationController(
         reportsJob?.cancel(); reportsJob = null
         closeJourney()
         pendingLegs.clear()
-        tracker = null; planner = null; scheduler = null; destination = null; lastPos = null
+        tracker = null; planner = null; scheduler = null; destination = null; lastPos = null; heights = null
+        runCatching { barometer.stop() }
         speaker.stop()
         TrackingService.stop(ctx)
         _ui.value = DriveUi()

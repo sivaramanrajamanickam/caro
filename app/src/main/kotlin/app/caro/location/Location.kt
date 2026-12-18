@@ -30,7 +30,8 @@ import com.google.android.gms.location.LocationServices
 import com.google.android.gms.location.Priority
 
 fun Location.toFix() = Fix(time, LatLng(latitude, longitude), if (hasAccuracy()) accuracy.toDouble() else 30.0,
-    if (hasSpeed()) speed.toDouble() else null, if (hasBearing()) bearing.toDouble() else null)
+    if (hasSpeed()) speed.toDouble() else null, if (hasBearing()) bearing.toDouble() else null,
+    if (hasAltitude() && (!hasVerticalAccuracy() || verticalAccuracyMeters < 12f)) altitude else null)
 
 enum class GpsMode(val intervalMs: Long, val highAccuracy: Boolean) {
     NAVIGATING(1_000, true),     // every second while guiding

@@ -385,10 +385,12 @@ class SupabaseClient(private val server: () -> ServerConfig) {
         }
     }
 
-    suspend fun reportStructure(driverHash: String, r: app.caro.core.nav.StructureRecord, roadName: String?) {
+    /** [source]: "driver" (an answer, weight 1), "barometer" (0.8) or "gps-height" (0.3) for automatic height checks. */
+    suspend fun reportStructure(driverHash: String, r: app.caro.core.nav.StructureRecord, roadName: String?, source: String = "driver") {
         val body = buildJsonObject {
             put("driver_hash", driverHash); put("lat", r.lat); put("lon", r.lon); put("approach_deg", ((r.approachDeg % 360 + 360) % 360).toInt())
             put("side", r.side); put("level", r.level); roadName?.take(120)?.let { put("road_name", it) }
+            put("source", source); put("weight", when (source) { "barometer" -> 0.8; "gps-height" -> 0.3; else -> 1.0 })
         }
         Http.post("${base()}/structure_reports", body.toString(), headers() + ("Prefer" to "return=minimal"))
     }

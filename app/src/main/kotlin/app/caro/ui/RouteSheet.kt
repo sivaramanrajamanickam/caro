@@ -268,6 +268,9 @@ fun RouteCard(i: Int, r: RankedRoute, selected: Boolean, onClick: () -> Unit, wh
                 Tag(confidenceLabel(e.confidence), when { e.confidence >= 0.6 -> Good; e.confidence >= 0.3 -> Warn; else -> Color(0xFF7A8AA6) })
                 TrafficBar(e)
                 if (e.tollPlazas > 0) Tag("${e.tollPlazas} toll plaza${if (e.tollPlazas > 1) "s" else ""}", Color(0xFF6D4C41))
+                app.caro.core.route.Bypass.on(e.route).firstOrNull()?.let { b ->
+                    Tag((if (b.confirmed) "via " else "likely bypass: ") + b.name.take(28), Color(0xFF00796B))
+                }
             }
             e.reportNote?.let { note ->
                 Text("⚠ $note: +${mins(e.reportPenaltyS)} added", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium,

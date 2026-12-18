@@ -15,7 +15,11 @@ enum class LevelHint(val short: String, val phrase: String) {
 /** How sure CARO is: an answer from drivers, the map's own bridge/tunnel tags, or a guess from road shapes. */
 enum class LevelSource { CONFIRMED, MAP, GUESS }
 
-data class LevelCall(val hint: LevelHint, val source: LevelSource)
+/** [confidence]: 1 for drivers' answers and map tags; the estimated probability for a shape guess. */
+data class LevelCall(val hint: LevelHint, val source: LevelSource, val confidence: Double = 1.0)
+
+/** A flyover guess from road shapes, with its estimated probability of being right. */
+data class Guess(val hint: LevelHint, val p: Double)
 
 /**
  * A driver's answer about a split: on the branch to [side] ("left"/"right"/"straight") seen when approaching
@@ -94,7 +98,20 @@ object RoadLevels {
      * Junction type is never a reason to skip: flyovers over traffic lights and roundabouts are common.
      * Flyovers are far more common than underpasses in Malaysia, so an unknown structure is called a flyover.
      */
-    fun infer(route: MeasuredLine, atM: Double, pieces: List<RoadPiece>, junctionsM: List<Double>): LevelHint? {
+    fun infer(route: MeasuredLine, atM: Double, pieces: List<RoadPiece>, junctionsM: List<Double>): LevelHint? =
+        guess(route, atM, pieces, junctionsM)?.takeIf { it.p >= 0.5 }?.hint
+
+    /**
+     * The guess with a probability, from weighted evidence (log-odds, like a small logistic model):
+     *  - flyovers are built on major roads to ease congestion: motorway/trunk > primary > secondary; fast, multi-lane
+     *    roads ([roadBonus], from the route's own speed and lanes) add more;
+     *  - the "eye" (split, run side by side, join again) is the strongest shape clue;
+     *  - crossing a road with no junction (more if that road is itself a main road), stacked roads, cut-off roads;
+     *  - clues that agree add up, clues that disagree cancel out.
+     * The weights are starting values; the after-trip answers and the pressure-sensor height checks are the data to
+     * tune them with.
+     */
+    fun guess(route: MeasuredLine, atM: Double, pieces: List<RoadPiece>, junctionsM: List<Double>, roadBonus: Double = 0.0): Guess? {
         if (pieces.isEmpty()) return null
         val end = minOf(atM + 400, route.lengthM - 5)
         if (end <= atM + 60) return null
@@ -127,10 +144,8 @@ object RoadLevels {
         }
         if (branch.isEmpty()) return null
 
-        // 3. Clues of a structure. Each gives a direction; a guess needs either the flyover "eye" shape
-        //    (the two roads split, run side by side and join again, as the road beside a flyover does)
-        //    or two clues that agree.
-        val clues = ArrayList<LevelHint>()
+        // 3. Clues of a structure, each with a direction and a weight (log-odds).
+        val clues = ArrayList<Pair<LevelHint, Double>>()
         crossing@ for (pc in pieces) {
             if (pc in branch || !pc.crossable) continue
             for (i in 0 until pc.line.size - 1) {
@@ -142,26 +157,31 @@ object RoadLevels {
                     if (along < atM + 20) continue   // the split junction itself
                     val ang = Geo.angleDiff(Geo.bearingDeg(r1, r2), Geo.bearingDeg(pc.line[i], pc.line[i + 1]))
                     if (ang < 40 || ang > 140) continue
-                    if (!junctionNear(along)) { clues += LevelHint.UP; break@crossing }
+                    val crossMajor = if (pc.cls in RoadPiece.BIG) 0.4 else 0.0
+                    if (!junctionNear(along)) { clues += LevelHint.UP to (1.2 + crossMajor); break@crossing }
                     val crossPoint = Geo.interpolate(r1, r2, hit.first)
-                    if (branch.any { b -> crossesAndContinues(b, c1, c2, ::xy, crossPoint) }) { clues += LevelHint.STAY_LOW; break@crossing }
+                    if (branch.any { b -> crossesAndContinues(b, c1, c2, ::xy, crossPoint) }) { clues += LevelHint.STAY_LOW to (1.2 + crossMajor); break@crossing }
                 }
             }
         }
         // Roads drawn on top of each other (stacked, within 4 m, running together for 40 m+) with no junction joining
         // them: one is built over the other. The one that keeps the straight line of the approach is the flyover;
         // the one that swings out to the side and comes back underneath is the road below.
-        stackedHint(route, atM, end, pieces.filter { it.big }, branch, junctionsM)?.let { clues += it }
+        stackedHint(route, atM, end, pieces.filter { it.big }, branch, junctionsM)?.let { clues += it to 1.0 }
         // A road cut off beside the route that shows up again on the other side, with no junction: it goes under/over us.
-        cutOffHint(route, atM, end, pieces.filter { it !in branch && it.crossable }, ::junctionNear)?.let { clues += it }
-
+        cutOffHint(route, atM, end, pieces.filter { it !in branch && it.crossable }, ::junctionNear)?.let { clues += it to 0.8 }
         if (clues.isEmpty()) return null
-        val eye = branch.any { rejoins(route, atM, it, pieces) }
-        return when {
-            eye -> clues.first()
-            clues.size >= 2 && clues.all { it == clues.first() } -> clues.first()
-            else -> null
-        }
+
+        val hint = clues.groupBy { it.first }.maxBy { (_, v) -> v.sumOf { it.second } }.key
+        var logit = -2.2                                                     // most splits are not flyovers
+        logit += when (own?.cls) { "motorway", "trunk" -> 1.0; "primary" -> 0.6; else -> 0.0 }
+        if (branch.any { own != null && it.cls == own.cls }) logit += 0.3    // both halves the same main road
+        logit += roadBonus.coerceIn(0.0, 0.8)
+        if (branch.any { rejoins(route, atM, it, pieces) }) logit += 1.6     // the flyover "eye"
+        logit += clues.filter { it.first == hint }.sumOf { it.second }
+        logit -= clues.filter { it.first != hint }.sumOf { it.second } + if (clues.any { it.first != hint }) 0.5 else 0.0
+        if (clues.count { it.first == hint } >= 2) logit += 0.5
+        return Guess(hint, 1.0 / (1.0 + kotlin.math.exp(-logit)))
     }
 
     private fun cutOffHint(route: MeasuredLine, atM: Double, end: Double, others: List<RoadPiece>, junctionNear: (Double) -> Boolean): LevelHint? {
