@@ -24,7 +24,9 @@ def peninsular(lat: float, lon: float) -> bool:
 
 
 def download() -> str:
-    """The Geofabrik extract (updated daily). Overpass refuses GitHub runners, a file download does not."""
+    """The Geofabrik extract (updated daily). The workflow downloads it with curl first; this is the fallback."""
+    if os.path.exists(PBF_PATH) and os.path.getsize(PBF_PATH) > 10 << 20:
+        return PBF_PATH
     for attempt in range(4):
         try:
             req = urllib.request.Request(PBF_URL, headers={"User-Agent": "caro-monthly-map-data/1.0"})
