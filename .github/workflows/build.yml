@@ -13,6 +13,8 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
@@ -49,6 +51,18 @@ jobs:
           name: caro-mapping
           path: app/build/outputs/mapping/release/mapping.txt
           retention-days: 90
+
+      - name: Publish R8 mapping by its map id (crash triage downloads it from here)
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          f=app/build/outputs/mapping/release/mapping.txt
+          id=$(grep -m1 -o 'pg_map_id: [0-9a-f]*' "$f" | cut -d' ' -f2)
+          echo "map id: $id"
+          gh release view crash-mappings >/dev/null 2>&1 || gh release create crash-mappings --title "Crash decoding files" --notes "R8 mapping files, one per build, named by map id. Used to decode crash reports." --prerelease
+          cp "$f" "mapping-$id.txt"
+          gh release upload crash-mappings "mapping-$id.txt" --clobber
 
       - name: Upload test report
         if: always()
