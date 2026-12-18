@@ -11,12 +11,14 @@ sees simplified map tiles) and look at every pair of roads that cross within 60 
 * the exact map does have bridge/tunnel/layer tags there -> the tiles were out of date: keep the guess.
 
 Google search / Google Maps can't be used for this (their terms forbid storing or re-using map data),
-so the check uses the full OpenStreetMap data instead.
+so the check uses the full OpenStreetMap data instead (the Geofabrik extract the workflow downloads,
+or Overpass when it is missing).
 """
 from __future__ import annotations
 
 import json
 import math
+import os
 import time
 import urllib.parse
 import urllib.request
@@ -85,18 +87,59 @@ def fetch(lat: float, lon: float) -> list[dict]:
         return json.loads(r.read().decode())["elements"]
 
 
+PBF_PATH = "/tmp/my.osm.pbf"   # downloaded by the workflow (Overpass refuses GitHub's runners)
+
+
+def load_local(points: list[tuple[float, float]], path: str = PBF_PATH) -> dict[tuple, list[dict]]:
+    """One pass over the OSM extract: car roads within 120 m of each point, in the same shape Overpass gives."""
+    import osmium
+
+    cell = 0.002   # about 220 m
+    wanted = {}
+    for lat, lon in points:
+        for dy in (-1, 0, 1):
+            for dx in (-1, 0, 1):
+                wanted.setdefault((int(lat // cell) + dy, int(lon // cell) + dx), []).append((lat, lon))
+    roads = set(CAR_ROADS.split("|"))
+    found: dict[tuple, list[dict]] = {p: [] for p in points}
+
+    class Ways(osmium.SimpleHandler):
+        def way(self, w):
+            if w.tags.get("highway") not in roads:
+                return
+            geom, nodes, near = [], [], set()
+            for nd in w.nodes:
+                if not nd.location.valid():
+                    return
+                la, lo = nd.location.lat, nd.location.lon
+                geom.append({"lat": la, "lon": lo}); nodes.append(nd.ref)
+                for p in wanted.get((int(la // cell), int(lo // cell)), ()):
+                    if math.hypot(*_xy(p[0], p[1], la, lo)) <= 120:
+                        near.add(p)
+            if near:
+                el = {"id": w.id, "tags": dict(w.tags), "nodes": nodes, "geometry": geom}
+                for p in near:
+                    found[p].append(el)
+
+    Ways().apply_file(path, locations=True)
+    return found
+
+
 def run(conn, limit: int = 150) -> str:
     rows = conn.execute("select id, lat, lon, approach_deg, side from structure_flags where checked_at is null order by id limit %s", (limit,)).fetchall()
     if not rows:
         return "structure check: nothing new"
     counts: dict[str, int] = {}
     done: dict[tuple, str] = {}
+    local = None
+    if os.path.exists(PBF_PATH):
+        local = load_local([(lat, lon) for _, lat, lon, _, _ in rows])
     for fid, lat, lon, approach, side in rows:
         key = (round(lat, 4), round(lon, 4), approach // 30, side)
         result = done.get(key)
         if result is None:
             try:
-                result = classify(lat, lon, fetch(lat, lon))
+                result = classify(lat, lon, local[(lat, lon)] if local is not None else fetch(lat, lon))
             except Exception as e:  # network or Overpass busy: try again tomorrow
                 print(f"structure check: flag {fid} skipped ({type(e).__name__})")
                 continue
@@ -105,7 +148,8 @@ def run(conn, limit: int = 150) -> str:
                 conn.execute(
                     "insert into structure_reports (driver_hash, lat, lon, approach_deg, side, level, weight, source) values ('osm-check', %s, %s, %s, %s, 9, 0.6, 'osm-check')",
                     (lat, lon, approach, side))
-            time.sleep(1.5)  # be polite to the free Overpass server
+            if local is None:
+                time.sleep(1.5)  # be polite to the free Overpass server
         conn.execute("update structure_flags set checked_at = now(), check_result = %s where id = %s", (result, fid))
         counts[result] = counts.get(result, 0) + 1
     conn.commit()

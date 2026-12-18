@@ -28,6 +28,10 @@ jobs:
           python-version: "3.12"
       - run: pip install -r training/requirements.txt
       - run: python -m pytest -q training/tests
+      - name: Download the OpenStreetMap extract (for the flyover check)
+        if: ${{ inputs.schema_only != true }}
+        continue-on-error: true
+        run: curl -4 -fL --retry 4 --retry-delay 20 --connect-timeout 30 -o /tmp/my.osm.pbf https://download.geofabrik.de/asia/malaysia-singapore-brunei-latest.osm.pbf
       - name: Run nightly job
         env:
           SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}

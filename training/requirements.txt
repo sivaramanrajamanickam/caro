@@ -3,3 +3,4 @@ numpy>=1.26
 lightgbm>=4.5
 scikit-learn>=1.5
 pytest>=8
+osmium==4.0.2
