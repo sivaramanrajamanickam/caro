@@ -21,7 +21,7 @@ jobs:
           for host in download.geofabrik.de download.openstreetmap.fr; do
             if [ $host = download.geofabrik.de ]; then url=https://download.geofabrik.de/asia/malaysia-singapore-brunei-latest.osm.pbf;
             else url=https://download.openstreetmap.fr/extracts/asia/malaysia.osm.pbf; fi
-            curl -4 -fL --retry 4 --retry-delay 20 --connect-timeout 30 -o /tmp/my.osm.pbf "$url" && break
+            curl -4 -fL --retry 4 --retry-delay 20 --retry-all-errors --connect-timeout 30 -o /tmp/my.osm.pbf "$url" && break
             curl -6 -fL --retry 2 --retry-delay 20 --connect-timeout 30 -o /tmp/my.osm.pbf "$url" && break
           done
           ls -l /tmp/my.osm.pbf
