@@ -244,6 +244,18 @@ def road_reports(conn) -> str:
     return f"road reports: {jams} jam cells updated, {len(cams)} speed camera reports filed, {old} old reports deleted"
 
 
+def size_report(conn) -> str:
+    """Database size and the biggest tables, so the free 500 MB limit can be watched in the job log."""
+    total = conn.execute("select pg_database_size(current_database())").fetchone()[0]
+    rows = conn.execute("""select c.relname, pg_total_relation_size(c.oid), c.reltuples::bigint
+                           from pg_class c join pg_namespace n on n.oid = c.relnamespace
+                           where n.nspname = 'public' and c.relkind in ('r', 'p')
+                           order by 2 desc limit 15""").fetchall()
+    lines = [f"Database size: {total / 1e6:.1f} MB"]
+    lines += [f"  {name}: {size / 1e6:.2f} MB, ~{max(n, 0)} rows" for name, size, n in rows]
+    return "\n".join(lines)
+
+
 def main() -> int:
     url = clean_db_url(os.environ.get("SUPABASE_DB_URL", ""))
     if not url:
@@ -256,6 +268,7 @@ def main() -> int:
     with connect(url) as conn:
         apply_schema(conn)
         ensure_partitions(conn)
+        print(size_report(conn))
         if "--schema-only" in sys.argv:
             print("Schema applied.")
             return 0
