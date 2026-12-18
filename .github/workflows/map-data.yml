@@ -15,7 +15,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install "psycopg[binary]==3.2.10"
+      - run: pip install "psycopg[binary]==3.2.10" "osmium==4.0.2"
       - name: Load from OpenStreetMap
         env:
           SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
