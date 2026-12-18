@@ -5,6 +5,7 @@ import android.content.Intent
 import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import app.caro.location.EmergencyService
 import app.caro.engine.DriveMode
 import app.caro.CaroApp
 import app.caro.core.geo.LatLng
@@ -322,8 +323,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Seconds left before an emergency share goes out (null = no countdown). */
     private val _sosCountdown = MutableStateFlow<Int?>(null); val sosCountdown = _sosCountdown.asStateFlow()
-    val sosActive = app.caro.location.EmergencyService.active
-    val sosStatus = app.caro.location.EmergencyService.status
+    val sosActive = EmergencyService.active
+    val sosStatus = EmergencyService.status
     private var sosJob: kotlinx.coroutines.Job? = null
 
     /** Press SOS: 5-second countdown (tap Cancel if it was a mistake), then share. */
