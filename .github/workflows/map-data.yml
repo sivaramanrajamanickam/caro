@@ -18,7 +18,7 @@ jobs:
       - run: pip install "psycopg[binary]==3.2.10" "osmium==4.0.2"
       - name: Download the OpenStreetMap extract
         run: |
-          for host in download.geofabrik.de download.openstreetmap.fr; do
+          for host in download.openstreetmap.fr download.geofabrik.de; do
             if [ $host = download.geofabrik.de ]; then url=https://download.geofabrik.de/asia/malaysia-singapore-brunei-latest.osm.pbf;
             else url=https://download.openstreetmap.fr/extracts/asia/malaysia.osm.pbf; fi
             curl -4 -fL --retry 4 --retry-delay 20 --retry-all-errors --connect-timeout 30 -o /tmp/my.osm.pbf "$url" && break

@@ -32,7 +32,7 @@ jobs:
         if: ${{ inputs.schema_only != true }}
         continue-on-error: true
         run: |
-          for url in https://download.geofabrik.de/asia/malaysia-singapore-brunei-latest.osm.pbf https://download.openstreetmap.fr/extracts/asia/malaysia.osm.pbf; do
+          for url in https://download.openstreetmap.fr/extracts/asia/malaysia.osm.pbf https://download.geofabrik.de/asia/malaysia-singapore-brunei-latest.osm.pbf; do
             curl -4 -fL --retry 4 --retry-delay 20 --retry-all-errors --connect-timeout 30 -o /tmp/my.osm.pbf "$url" && break
           done
       - name: Run nightly job
