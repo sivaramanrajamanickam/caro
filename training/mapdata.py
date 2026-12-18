@@ -10,25 +10,34 @@ import json
 import os
 import sys
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 
 import nightly
 
-OVERPASS = "https://overpass-api.de/api/interpreter"
+SERVERS = ["https://overpass-api.de/api/interpreter", "https://overpass.kumi.systems/api/interpreter",
+           "https://overpass.private.coffee/api/interpreter"]
 BBOX = "1.15,99.55,6.75,104.65"   # Peninsular Malaysia (south, west, north, east)
 
 
 def overpass(q: str) -> list[dict]:
-    for attempt in range(4):
+    for attempt in range(6):
+        server = SERVERS[attempt % len(SERVERS)]
         try:
-            req = urllib.request.Request(OVERPASS, data=urllib.parse.urlencode({"data": q}).encode(),
-                                         headers={"User-Agent": "caro-monthly-map-data"})
+            req = urllib.request.Request(server, data=urllib.parse.urlencode({"data": q}).encode(),
+                                         headers={"User-Agent": "caro-monthly-map-data/1.0 (github.com/sivaramanrajamanickam/caro)",
+                                                  "Accept": "application/json"})
             with urllib.request.urlopen(req, timeout=300) as r:
                 return json.loads(r.read().decode())["elements"]
+        except urllib.error.HTTPError as e:
+            body = e.read().decode(errors="replace")[:300].replace("\n", " ")
+            print(f"{server}: HTTP {e.code} {body}")
+            if e.code == 400:
+                raise
         except Exception as e:
-            print(f"overpass busy ({type(e).__name__}), retrying")
-            time.sleep(30 * (attempt + 1))
+            print(f"{server}: {type(e).__name__} {e}")
+        time.sleep(20 * (attempt + 1))
     raise RuntimeError("Overpass unavailable")
 
 
@@ -36,7 +45,7 @@ def cameras() -> list[tuple]:
     els = overpass(f"""[out:json][timeout:240];
         (node[highway=speed_camera]({BBOX});
          relation[type=enforcement][enforcement~"maxspeed|average_speed"]({BBOX});)->.a;
-        (.a; node(r.a:device);) ;
+        (.a; node(r.a:"device"););
         out center tags;""")
     out = {}
     for e in els:
