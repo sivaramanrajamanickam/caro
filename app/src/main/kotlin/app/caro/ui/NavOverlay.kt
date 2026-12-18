@@ -23,6 +23,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CallSplit
+import androidx.compose.material.icons.filled.Campaign
 import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.ForkLeft
 import androidx.compose.material.icons.filled.ForkRight
@@ -108,7 +109,7 @@ private fun LaneRow(lanes: List<Lane>) {
 
 @Composable
 fun NavOverlay(d: DriveUi, following: Boolean, viewMode: ViewMode, onToggleView: () -> Unit, onRecenter: () -> Unit, onEnd: () -> Unit, onAccept: () -> Unit, onDecline: () -> Unit,
-               inPip: Boolean = false, onPip: (() -> Unit)? = null) {
+               inPip: Boolean = false, onPip: (() -> Unit)? = null, onReport: (() -> Unit)? = null) {
     if (inPip) { PipOverlay(d); return }
     androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxSize()) {
         // Sideways: keep the instruction card on the left so the road ahead stays visible.
@@ -156,7 +157,7 @@ fun NavOverlay(d: DriveUi, following: Boolean, viewMode: ViewMode, onToggleView:
             // Pre-alerts: lane changes, sharp bends, slow traffic, re-routes.
             // The banner keeps showing its last text while it slides away (the alert itself is already cleared by then;
             // reading d.banner during the exit animation was the crash in the 18 Dec test drive).
-            val shown = d.banner?.takeIf { it.kind in setOf(AlertKind.LANE, AlertKind.BEND, AlertKind.TRAFFIC, AlertKind.REROUTE) }
+            val shown = d.banner?.takeIf { it.kind in setOf(AlertKind.LANE, AlertKind.BEND, AlertKind.TRAFFIC, AlertKind.REROUTE, AlertKind.REPORT) }
             var lastBanner by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(shown) }
             if (shown != null) lastBanner = shown
             AnimatedVisibility(shown != null, enter = slideInVertically(), exit = slideOutVertically()) {
@@ -165,6 +166,7 @@ fun NavOverlay(d: DriveUi, following: Boolean, viewMode: ViewMode, onToggleView:
                     AlertKind.BEND -> Color(0xFFF28705) to Icons.Filled.Warning
                     AlertKind.TRAFFIC -> Color(0xFFE5462E) to Icons.Filled.Traffic
                     AlertKind.LANE -> Color(0xFF00897B) to Icons.Filled.CallSplit
+                    AlertKind.REPORT -> Color(0xFFC62828) to Icons.Filled.Campaign
                     else -> Color(0xFF37474F) to Icons.Filled.CallSplit
                 }
                 Surface(color = bg, shape = RoundedCornerShape(16.dp), shadowElevation = 6.dp, modifier = Modifier.padding(top = 8.dp).fillMaxWidth()) {
@@ -192,10 +194,13 @@ fun NavOverlay(d: DriveUi, following: Boolean, viewMode: ViewMode, onToggleView:
         Column(Modifier.align(if (wide) Alignment.BottomEnd else Alignment.BottomCenter).then(if (wide) Modifier.width(minOf(maxWidth * 0.5f, 480.dp)) else Modifier.fillMaxWidth())) {
             Row(Modifier.align(Alignment.End).padding(14.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 // Small floating window, so you can use WhatsApp/music and still see the next turn.
-                if (onPip != null) SmallFloatingActionButton(onClick = onPip) { Icon(Icons.Filled.PictureInPictureAlt, "Small floating window", tint = BrandDark) }
-                if (!following) SmallFloatingActionButton(onClick = onRecenter) { Icon(Icons.Filled.MyLocation, "Re-centre") }
+                // Report (accident, jam, police...): first of two taps.
+                if (onReport != null) MapButton(Icons.Filled.Campaign, "Report", "Report something on the road", onReport, tint = Color(0xFFE5462E))
+                // Small floating window, so you can use WhatsApp/music and still see the next turn.
+                if (onPip != null) MapButton(Icons.Filled.PictureInPictureAlt, "Mini", "Small floating window", onPip)
+                if (!following) MapButton(Icons.Filled.MyLocation, "Centre", "Re-centre on the car", onRecenter)
                 // Cycle the view: 3D driving view -> flat heading-up -> north-up.
-                SmallFloatingActionButton(onClick = onToggleView) { Text(viewMode.label, fontWeight = FontWeight.Bold, color = BrandDark) }
+                MapButton(viewMode.icon(), viewMode.word(), "Map view: ${viewMode.word()}, tap to change", onToggleView)
             }
             Surface(shape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp), shadowElevation = 12.dp) {
                 Column(Modifier.navigationBarsPadding().padding(horizontal = 18.dp, vertical = 12.dp)) {

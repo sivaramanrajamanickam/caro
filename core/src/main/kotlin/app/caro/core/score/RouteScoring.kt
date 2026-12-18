@@ -62,6 +62,10 @@ data class RouteEvaluation(
     val worst: SegmentEval?,       // most delayed segment
     val hasToll: Boolean,
     val hasMotorway: Boolean,
+    /** Extra time added for drivers' reports (accident, jam, flood...) and known jam spots on this route. */
+    val reportPenaltyS: Double = 0.0,
+    /** e.g. "Accident reported 8 min ago" (shown on the route card). */
+    val reportNote: String? = null,
 ) {
     val etaMs get() = departureMs + (predictedS * 1000).toLong()
 }

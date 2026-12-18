@@ -298,3 +298,33 @@ class StackedRoadTests {
         org.junit.Assert.assertEquals(app.caro.core.nav.LevelHint.STAY_LOW, h)
     }
 }
+
+class ReportTests {
+    @org.junit.Test
+    fun freshAccidentOutweighsOldOneAndPoliceCostsNothing() {
+        val k = app.caro.core.score.ReportPenalty
+        org.junit.Assert.assertTrue(k.secondsFor(app.caro.core.score.ReportKind.ACCIDENT, 5.0, 1) > 300)
+        org.junit.Assert.assertTrue(k.secondsFor(app.caro.core.score.ReportKind.ACCIDENT, 150.0, 1) < 60)
+        org.junit.Assert.assertEquals(0.0, k.secondsFor(app.caro.core.score.ReportKind.POLICE, 1.0, 5), 0.0)
+        org.junit.Assert.assertTrue(k.secondsFor(app.caro.core.score.ReportKind.JAM, 10.0, 4) > k.secondsFor(app.caro.core.score.ReportKind.JAM, 10.0, 1))
+    }
+
+    @org.junit.Test
+    fun reportOnTheRouteIsAnnouncedAndOffRouteIsIgnored() {
+        val n = 41
+        val pts = (0 until n).map { Fixtures.offset(Fixtures.KL, it * 50.0, 0.0) }
+        val steps = listOf(Fixtures.Step(0, "depart", null, "Jalan A"), Fixtures.Step(40, "arrive", null, "Jalan A"))
+        val r = app.caro.core.osrm.OsrmParser.parseRoutes(Fixtures.osrmJson(pts, (0 until n).map { 100L + it }, List(n - 1) { 15.0 }, emptySet(), steps), "t").single()
+        val tracker = app.caro.core.nav.RouteTracker(r, null); val planner = app.caro.core.nav.AlertPlanner(r, null)
+        planner.reports = listOf(
+            app.caro.core.score.RoadReport(app.caro.core.score.ReportKind.ACCIDENT, Fixtures.offset(Fixtures.KL, 1200.0, 20.0), 8.0),
+            app.caro.core.score.RoadReport(app.caro.core.score.ReportKind.FLOOD, Fixtures.offset(Fixtures.KL, 1200.0, 400.0), 8.0))
+        val texts = ArrayList<String>(); var t = 0L
+        for (x in 0..1100 step 20) {
+            val st = tracker.update(app.caro.core.nav.Fix(t, Fixtures.offset(Fixtures.KL, x.toDouble(), 0.0), 5.0, 14.0, 90.0)); t += 1400
+            planner.alerts(st).filter { it.kind == app.caro.core.nav.AlertKind.REPORT }.forEach { texts += it.text }
+        }
+        org.junit.Assert.assertEquals(texts.toString(), 1, texts.size)
+        org.junit.Assert.assertTrue(texts.first(), texts.first().startsWith("Accident ahead"))
+    }
+}

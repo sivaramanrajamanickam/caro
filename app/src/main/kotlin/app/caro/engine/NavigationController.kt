@@ -83,6 +83,30 @@ class NavigationController(
      * Set by the map screen: roads from the loaded map tiles inside a box (south, west, north, east),
      * with their flyover/underpass level. Used to tell the driver "stay low" or "go up the flyover".
      */
+    /** Drivers' road reports (accident, jam, police...), refreshed every 3 minutes while driving. */
+    @Volatile var roadReports: RoadReportsRepo? = null
+    private var reportsJob: Job? = null
+
+    /** Last good position and heading, for the report button (reports pin where you were when you tapped). */
+    fun reportPosition(): Pair<LatLng, Fix?>? {
+        val f = _ui.value.lastFix
+        val on = _ui.value.nav?.snapped
+        return (on ?: f?.position)?.let { it to f }
+    }
+
+    private fun watchReports(e: RouteEvaluation) {
+        val repo = roadReports ?: return
+        reportsJob?.cancel()
+        val g = e.route.geometry; if (g.isEmpty()) return
+        reportsJob = scope.launch {
+            while (true) {
+                val list = runCatching { repo.reports(g.minOf { it.lat }, g.minOf { it.lon }, g.maxOf { it.lat }, g.maxOf { it.lon }) }.getOrDefault(emptyList())
+                planner?.reports = list
+                delay(180_000)
+            }
+        }
+    }
+
     /** Drivers' flyover answers (shared + your own) and the after-trip questions. */
     @Volatile var structures: Structures? = null
     /** Suspected (unmapped) structures on the current route: along-distance -> spot, guess, road. */
@@ -164,6 +188,7 @@ class NavigationController(
         CrashLog.note("route active: ${(e.route.distanceM / 1000).toInt()} km, ${e.route.maneuvers.size} turns, ${e.route.splits.size} splits")
         tracker = RouteTracker(e.route, e); planner = AlertPlanner(e.route, e); scheduler = RecheckScheduler(e.route)
         guesses.clear()
+        watchReports(e)
         structures?.let { st ->
             val g = e.route.geometry
             if (g.isNotEmpty()) scope.launch(Dispatchers.IO) { st.refresh(g.minOf { it.lat } - 0.01, g.minOf { it.lon } - 0.01, g.maxOf { it.lat } + 0.01, g.maxOf { it.lon } + 0.01) }
@@ -340,6 +365,7 @@ class NavigationController(
 
     fun finish() {
         CrashLog.note("drive finished")
+        reportsJob?.cancel(); reportsJob = null
         closeJourney()
         pendingLegs.clear()
         tracker = null; planner = null; scheduler = null; destination = null; lastPos = null

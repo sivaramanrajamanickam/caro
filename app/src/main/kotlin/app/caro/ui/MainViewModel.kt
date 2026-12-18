@@ -289,6 +289,35 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (!ok) app.caro.engine.CrashLog.keepForRetry(getApplication(), r)
     }
 
+    // ---------- road reports (two taps: Report, then what) ----------
+
+    val liveReports = c.roadReports.live
+    /** Where the first tap happened; null = panel closed. */
+    private val _reportAt = MutableStateFlow<Pair<LatLng, Double?>?>(null); val reportAt = _reportAt.asStateFlow()
+    fun beginReport() {
+        val nav = c.navigation.reportPosition()
+        val at = nav?.first ?: _location.value?.position
+        if (at == null) { _toast.value = "Waiting for GPS, try again in a moment"; return }
+        _reportAt.value = at to (nav?.second?.bearingDeg ?: _location.value?.bearingDeg)
+        app.caro.engine.CrashLog.note("report started")
+    }
+    fun cancelReport() { _reportAt.value = null }
+    fun sendReport(kind: app.caro.core.score.ReportKind) {
+        val (at, heading) = _reportAt.value ?: return
+        _reportAt.value = null
+        val speed = (c.navigation.ui.value.lastFix ?: _location.value)?.speedMps?.let { it * 3.6 }
+        viewModelScope.launch {
+            val ok = c.roadReports.send(driverHash(c.settings.ensureDriverId()), kind, at, heading, speed)
+            _toast.value = if (ok) "${kind.label} reported. Thanks, other drivers will see it." else "${kind.label} saved on your map (couldn't send: no signal or not set up)"
+            app.caro.engine.CrashLog.note("report sent ${kind.name} ok=$ok")
+        }
+    }
+    /** Reports near you on the map while not driving (refreshed when the map opens and every 3 minutes). */
+    fun refreshNearbyReports() = viewModelScope.launch {
+        val p = _location.value?.position ?: return@launch
+        runCatching { c.roadReports.reports(p.lat - 0.15, p.lon - 0.15, p.lat + 0.15, p.lon + 0.15) }
+    }
+
     fun endDrive() { c.navigation.finish(); startBrowsingLocation(); _toast.value = "Trip saved. CARO will learn from it shortly." }
 
     // ---------- favourites ----------

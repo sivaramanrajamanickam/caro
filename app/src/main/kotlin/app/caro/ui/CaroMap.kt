@@ -41,6 +41,15 @@ import org.maplibre.geojson.LineString
 import org.maplibre.geojson.Point
 import org.maplibre.android.geometry.LatLng as MLatLng
 
+fun reportColorHex(k: app.caro.core.score.ReportKind): String = when (k) {
+    app.caro.core.score.ReportKind.JAM -> "#F28705"
+    app.caro.core.score.ReportKind.ACCIDENT -> "#E5462E"
+    app.caro.core.score.ReportKind.FLOOD -> "#1E88E5"
+    app.caro.core.score.ReportKind.POLICE -> "#283593"
+    app.caro.core.score.ReportKind.SPEEDCAM -> "#8E24AA"
+    app.caro.core.score.ReportKind.HAZARD -> "#F9A825"
+}
+
 fun congestionColor(c: CongestionLevel): String = when (c) {
     CongestionLevel.FREE -> "#1E7BFF"
     CongestionLevel.SLIGHT -> "#F2B705"
@@ -70,6 +79,7 @@ class CaroMapController(private val map: MapLibreMap, private val style: Style, 
         style.addSource(GeoJsonSource(SRC_SEL))
         style.addSource(GeoJsonSource(SRC_DEST))
         style.addSource(GeoJsonSource(SRC_TRAIL))
+        style.addSource(GeoJsonSource(SRC_REPORTS))
         style.addLayer(LineLayer("alt-casing", SRC_ALT).withProperties(
             PropertyFactory.lineColor("#7A8AA6"), PropertyFactory.lineWidth(9f), PropertyFactory.lineCap(Property.LINE_CAP_ROUND), PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND)))
         style.addLayer(LineLayer(LAYER_ALT, SRC_ALT).withProperties(
@@ -83,6 +93,11 @@ class CaroMapController(private val map: MapLibreMap, private val style: Style, 
         style.addLayer(CircleLayer("dest-halo", SRC_DEST).withProperties(PropertyFactory.circleRadius(14f), PropertyFactory.circleColor("#33E5462E")))
         style.addLayer(CircleLayer("dest", SRC_DEST).withProperties(PropertyFactory.circleRadius(8f), PropertyFactory.circleColor("#E5462E"),
             PropertyFactory.circleStrokeColor("#FFFFFF"), PropertyFactory.circleStrokeWidth(3f)))
+        // Drivers' reports: a coloured dot per report (colour = kind, bigger when more drivers reported it).
+        style.addLayer(CircleLayer("reports-halo", SRC_REPORTS).withProperties(PropertyFactory.circleRadius(Expression.get("r")),
+            PropertyFactory.circleColor(Expression.get("c")), PropertyFactory.circleOpacity(0.25f)))
+        style.addLayer(CircleLayer("reports", SRC_REPORTS).withProperties(PropertyFactory.circleRadius(7f), PropertyFactory.circleColor(Expression.get("c")),
+            PropertyFactory.circleStrokeColor("#FFFFFF"), PropertyFactory.circleStrokeWidth(2.5f)))
         map.uiSettings.isCompassEnabled = true
         map.uiSettings.setCompassMargins(0, 380, 24, 0)
         map.uiSettings.isAttributionEnabled = true
@@ -210,6 +225,14 @@ class CaroMapController(private val map: MapLibreMap, private val style: Style, 
         out
     }.getOrDefault(emptyList())
 
+    fun showReports(reports: List<app.caro.core.score.RoadReport>) = runCatching {
+        style.getSourceAs<GeoJsonSource>(SRC_REPORTS)?.setGeoJson(FeatureCollection.fromFeatures(reports.map { r ->
+            Feature.fromGeometry(org.maplibre.geojson.Point.fromLngLat(r.position.lon, r.position.lat)).also { f ->
+                f.addStringProperty("c", reportColorHex(r.kind)); f.addNumberProperty("r", 12f + 3f * minOf(r.reports, 5))
+            }
+        }))
+    }
+
     fun showTrail(points: List<LatLng>) {
         style.getSourceAs<GeoJsonSource>(SRC_TRAIL)?.setGeoJson(
             if (points.size < 2) FeatureCollection.fromFeatures(emptyList())
@@ -239,6 +262,7 @@ class CaroMapController(private val map: MapLibreMap, private val style: Style, 
 
     companion object {
         private const val SRC_ALT = "caro-alt"; private const val SRC_SEL = "caro-sel"; private const val SRC_DEST = "caro-dest"; private const val SRC_TRAIL = "caro-trail"
+        private const val SRC_REPORTS = "caro-reports"
         const val LAYER_ALT = "alt-line"
     }
 }

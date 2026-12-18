@@ -364,4 +364,32 @@ class SupabaseClient(private val server: () -> ServerConfig) {
         }
         Http.post("${base()}/structure_flags", body.toString(), headers() + ("Prefer" to "return=minimal"))
     }
+
+    /** A driver's road report (accident, jam...). Kept 48 h on the server; speed cameras permanently. */
+    suspend fun reportRoad(driverHash: String, kind: app.caro.core.score.ReportKind, at: app.caro.core.geo.LatLng, headingDeg: Double?, speedKmh: Double?) {
+        val body = buildJsonObject {
+            put("driver_hash", driverHash); put("kind", kind.name); put("lat", at.lat); put("lon", at.lon)
+            headingDeg?.let { put("heading_deg", ((it % 360 + 360) % 360).toInt()) }; speedKmh?.let { put("speed_kmh", it.toInt()) }
+        }
+        Http.post("${base()}/road_reports", body.toString(), headers() + ("Prefer" to "return=minimal"))
+    }
+
+    suspend fun roadReports(s: Double, w: Double, n: Double, e: Double): List<app.caro.core.score.RoadReport> {
+        val body = buildJsonObject { put("s", s); put("w", w); put("n", n); put("e", e) }
+        return Http.json.parseToJsonElement(Http.post("${base()}/rpc/reports_in_box", body.toString(), headers())).jsonArray.mapNotNull { el ->
+            val o = el.jsonObject
+            val kind = runCatching { app.caro.core.score.ReportKind.valueOf(o["kind"]!!.jsonPrimitive.content) }.getOrNull() ?: return@mapNotNull null
+            app.caro.core.score.RoadReport(kind, app.caro.core.geo.LatLng(o["lat"]?.jsonPrimitive?.doubleOrNull ?: return@mapNotNull null, o["lon"]?.jsonPrimitive?.doubleOrNull ?: return@mapNotNull null),
+                o["age_min"]?.jsonPrimitive?.doubleOrNull ?: 0.0, o["reports"]?.jsonPrimitive?.intOrNull ?: 1)
+        }
+    }
+
+    suspend fun jamHotspots(s: Double, w: Double, n: Double, e: Double, dayType: String, hour: Int): List<app.caro.core.score.JamHotspot> {
+        val body = buildJsonObject { put("s", s); put("w", w); put("n", n); put("e", e); put("p_day_type", dayType); put("p_hour", hour) }
+        return Http.json.parseToJsonElement(Http.post("${base()}/rpc/hotspots_in_box", body.toString(), headers())).jsonArray.mapNotNull { el ->
+            val o = el.jsonObject
+            app.caro.core.score.JamHotspot(app.caro.core.geo.LatLng(o["lat"]?.jsonPrimitive?.doubleOrNull ?: return@mapNotNull null, o["lon"]?.jsonPrimitive?.doubleOrNull ?: return@mapNotNull null),
+                o["reports"]?.jsonPrimitive?.intOrNull ?: 1, o["drivers"]?.jsonPrimitive?.intOrNull ?: 1)
+        }
+    }
 }

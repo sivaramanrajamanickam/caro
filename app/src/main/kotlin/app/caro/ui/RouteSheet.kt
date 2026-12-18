@@ -268,6 +268,10 @@ fun RouteCard(i: Int, r: RankedRoute, selected: Boolean, onClick: () -> Unit, wh
                 Tag(confidenceLabel(e.confidence), when { e.confidence >= 0.6 -> Good; e.confidence >= 0.3 -> Warn; else -> Color(0xFF7A8AA6) })
                 TrafficBar(e)
             }
+            e.reportNote?.let { note ->
+                Text("⚠ $note: +${mins(e.reportPenaltyS)} added", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium,
+                    color = Color(0xFFE5462E), modifier = Modifier.padding(top = 4.dp))
+            }
             r.reasons.take(if (expanded) 10 else 2).forEach {
                 Text("• $it", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 3.dp))
             }

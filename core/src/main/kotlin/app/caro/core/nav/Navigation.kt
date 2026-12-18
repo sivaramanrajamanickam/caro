@@ -136,7 +136,7 @@ class RouteTracker(val route: CandidateRoute, private val evaluation: RouteEvalu
     }
 }
 
-enum class AlertKind { MANEUVER_FAR, MANEUVER_MID, MANEUVER_NOW, LANE, BEND, TRAFFIC, REROUTE }
+enum class AlertKind { MANEUVER_FAR, MANEUVER_MID, MANEUVER_NOW, LANE, BEND, TRAFFIC, REROUTE, REPORT }
 
 data class Alert(val id: String, val kind: AlertKind, val text: String, val speak: Boolean = true, val urgent: Boolean = false)
 
@@ -149,6 +149,9 @@ class AlertPlanner(private val route: CandidateRoute, private val evaluation: Ro
     private val bends = BendDetector.detect(route.line, route.maneuvers)
 
     fun bendsAhead() = bends
+
+    /** Live drivers' reports (accident, jam, flood, police, speed camera, hazard) near the route; refreshed every few minutes. */
+    @Volatile var reports: List<app.caro.core.score.RoadReport> = emptyList()
 
     // ---- flyover / underpass hints (filled in from drivers' answers and the map tiles as the car approaches) ----
     private val levelHints = java.util.concurrent.ConcurrentHashMap<Int, LevelCall>()
@@ -242,6 +245,14 @@ class AlertPlanner(private val route: CandidateRoute, private val evaluation: Ro
             val side = split?.let { " Keep ${it.keepSide}." } ?: ""
             if (d in last..prepare) fire(out, "lvl$k", AlertKind.LANE, "$what ahead in ${Instructions.distance(d)}: ${h.phrase}.$side")
             else if (d in (last * 0.4)..last) fire(out, "lvlnow$k", AlertKind.LANE, h.short + (split?.let { ", keep ${it.keepSide}" } ?: ""), urgent = true)
+        }
+        // Drivers' reports ahead on the route: announced once, early enough to act on.
+        for ((d, r) in app.caro.core.score.ReportPenalty.ahead(route.line, state.distanceAlongM, reports, maxOf(900.0, v * 45))) {
+            val key = "rep${r.kind}${(r.position.lat * 2000).toInt()}${(r.position.lon * 2000).toInt()}"
+            val warnAt = if (r.kind == app.caro.core.score.ReportKind.SPEEDCAM || r.kind == app.caro.core.score.ReportKind.POLICE) maxOf(400.0, v * 22) else maxOf(900.0, v * 45)
+            if (d > warnAt || d < 60) continue
+            val age = if (r.kind == app.caro.core.score.ReportKind.SPEEDCAM) "" else ", reported ${app.caro.core.score.ReportPenalty.ago(r.ageMin)}"
+            fire(out, key, AlertKind.REPORT, "${r.kind.spoken} ahead in ${Instructions.distance(d)}$age")
         }
         // Sharp bends that are not junction turns.
         for (b in bends) {

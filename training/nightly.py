@@ -214,6 +214,36 @@ def connect(url: str) -> psycopg.Connection:
         raise e
 
 
+def road_reports(conn) -> str:
+    """Jam reports -> jam_hotspots (≈100 m cells, Malaysia hour, workday/weekend); speed cameras -> speed_cameras
+    (merged within ~50 m); then drop live reports older than 48 hours."""
+    jams = conn.execute("""
+        with j as (
+            update road_reports set aggregated = true where kind = 'JAM' and not aggregated
+            returning lat, lon, driver_hash, created_at at time zone 'Asia/Kuala_Lumpur' as t)
+        insert into jam_hotspots (cell_lat, cell_lon, day_type, hour, reports, drivers, last_seen)
+        select round(lat::numeric, 3), round(lon::numeric, 3),
+               case when extract(isodow from t) in (6, 7) then 'weekend' else 'workday' end, extract(hour from t)::int,
+               count(*), count(distinct driver_hash), now()
+        from j group by 1, 2, 3, 4
+        on conflict (cell_lat, cell_lon, day_type, hour) do update
+            set reports = jam_hotspots.reports + excluded.reports, drivers = jam_hotspots.drivers + excluded.drivers, last_seen = now()""").rowcount
+    cams = conn.execute("""
+        with c as (
+            update road_reports set aggregated = true where kind = 'SPEEDCAM' and not aggregated
+            returning lat, lon, heading_deg, driver_hash)
+        select lat, lon, heading_deg, driver_hash from c""").fetchall()
+    for lat, lon, heading, drv in cams:
+        hit = conn.execute("select id from speed_cameras where abs(lat - %s) < 0.0005 and abs(lon - %s) < 0.0005 limit 1", (lat, lon)).fetchone()
+        if hit:
+            conn.execute("update speed_cameras set reports = reports + 1, drivers = drivers + 1, last_seen = now() where id = %s", (hit[0],))
+        else:
+            conn.execute("insert into speed_cameras (lat, lon, heading_deg) values (%s, %s, %s)", (lat, lon, heading))
+    old = conn.execute("delete from road_reports where created_at < now() - interval '48 hours'").rowcount
+    conn.commit()
+    return f"road reports: {jams} jam cells updated, {len(cams)} speed camera reports filed, {old} old reports deleted"
+
+
 def main() -> int:
     url = clean_db_url(os.environ.get("SUPABASE_DB_URL", ""))
     if not url:
@@ -259,6 +289,7 @@ def main() -> int:
         except Exception as e:  # never let the map check break the nightly learning job
             print(f"structure check failed: {type(e).__name__}: {e}")
         conn.execute("delete from structure_flags where checked_at < now() - interval '180 days'")
+        print(road_reports(conn))
         conn.execute("delete from crash_reports where received_at < now() - interval '365 days'")
         conn.commit()
     return 0

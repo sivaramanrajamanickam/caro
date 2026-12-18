@@ -59,11 +59,12 @@ class AppContainer(ctx: Context) {
         scope.launch { settings.flow.collect { server = it.server } }
     }
 
-    val routing = RoutingRepository(db, settings, osrm, weather, supabase, candidatesPerCheck)
+    val roadReports = app.caro.engine.RoadReportsRepo(supabase)
+    val routing = RoutingRepository(db, settings, osrm, weather, supabase, candidatesPerCheck).also { it.roadReports = roadReports }
     val learning = LearningRepository(db, settings, osrm, supabase, routing)
     val speaker by lazy { Speaker(ctx) }
     val structures = app.caro.engine.Structures(ctx, supabase)
-    val navigation by lazy { NavigationController(ctx, db, settings, routing, speaker).also { it.structures = structures } }
+    val navigation by lazy { NavigationController(ctx, db, settings, routing, speaker).also { it.structures = structures; it.roadReports = roadReports } }
 }
 
 class CaroApp : Application() {

@@ -22,6 +22,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Campaign
 import androidx.compose.material.icons.filled.FiberManualRecord
 import androidx.compose.material.icons.filled.Insights
 import androidx.compose.material.icons.filled.MyLocation
@@ -64,6 +65,8 @@ fun HomeScreen(vm: MainViewModel) {
     var viewMode by remember { mutableStateOf(ViewMode.DRIVE_3D) }     // used while driving
     var browseView by remember { mutableStateOf<ViewMode?>(null) }     // null = free map while browsing
     val inPip by app.caro.MainActivity.inPip.collectAsState()
+    val reportAt by vm.reportAt.collectAsState()
+    val liveReports by vm.liveReports.collectAsState()
     val ctx = androidx.compose.ui.platform.LocalContext.current
     var centredOnce by remember { mutableStateOf(false) }
     val styleUrl = settings?.server?.tileStyleUrl ?: app.caro.data.ServerConfig.DEFAULT_TILES
@@ -105,12 +108,20 @@ fun HomeScreen(vm: MainViewModel) {
             }
         }
 
+        LaunchedEffect(map, liveReports) { map?.showReports(liveReports) }
+        LaunchedEffect(loc != null, drive.mode) {
+            while (loc != null && drive.mode == DriveMode.IDLE) { vm.refreshNearbyReports(); kotlinx.coroutines.delay(180_000) }
+        }
+
         if (drive.mode != DriveMode.IDLE) {
             NavOverlay(drive, following, viewMode,
                 onToggleView = { viewMode = viewMode.next(); map?.follow(viewMode); following = true },
                 onRecenter = { map?.follow(viewMode); following = true },
                 onEnd = vm::endDrive, onAccept = { vm.c.navigation.acceptSuggestion() }, onDecline = { vm.c.navigation.declineSuggestion() },
-                inPip = inPip, onPip = (ctx as? app.caro.MainActivity)?.let { a -> { a.enterPip() } })
+                inPip = inPip, onPip = (ctx as? app.caro.MainActivity)?.let { a -> { a.enterPip() } }, onReport = vm::beginReport)
+            if (reportAt != null && !inPip) Box(Modifier.align(Alignment.BottomCenter).panelWidth().navigationBarsPadding()) {
+                ReportPanel(onPick = vm::sendReport, onClose = vm::cancelReport)
+            }
             return@Box
         }
 
@@ -147,13 +158,12 @@ fun HomeScreen(vm: MainViewModel) {
                     Spacer(Modifier.weight(1f))
                     Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         // Preview the driving view without starting navigation: tap cycles 3D / 2D heading-up / north-up / free map.
-                        androidx.compose.material3.SmallFloatingActionButton(onClick = {
+                        MapButton(Icons.Filled.Campaign, "Report", "Report something on the road", vm::beginReport, tint = Color(0xFFE5462E))
+                        MapButton(browseView?.icon() ?: FreeMapIcon, browseView?.word() ?: "Free", "Map view, tap to change", {
                             browseView = when (browseView) { null -> ViewMode.DRIVE_3D; ViewMode.NORTH_UP -> null; else -> browseView!!.next() }
                             val v = browseView
                             if (v == null) { map?.stopFollowing(); loc?.let { map?.moveTo(it.position, 15.0) } } else { map?.follow(v); following = true }
-                        }, containerColor = MaterialTheme.colorScheme.surface) {
-                            Text(browseView?.label ?: "3D", fontWeight = FontWeight.Bold, color = if (browseView != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
+                        })
                         FloatingActionButton(onClick = { loc?.let { map?.moveTo(it.position, 16.0) }; browseView = null }, containerColor = MaterialTheme.colorScheme.surface) {
                             Icon(Icons.Filled.MyLocation, "My location", tint = MaterialTheme.colorScheme.primary)
                         }
@@ -162,6 +172,9 @@ fun HomeScreen(vm: MainViewModel) {
             } else {
                 RouteSheet(vm, plan, settings?.mode ?: RouteMode.FASTEST, settings?.prefs ?: PersonalPrefs(), onClose = vm::clearPlan)
             }
+        }
+        if (reportAt != null) Box(Modifier.align(Alignment.BottomCenter).panelWidth().navigationBarsPadding()) {
+            ReportPanel(onPick = vm::sendReport, onClose = vm::cancelReport)
         }
     }
 }

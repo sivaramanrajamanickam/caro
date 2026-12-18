@@ -54,6 +54,9 @@ class RoutingRepository(
     private val supabase: SupabaseClient,
     val candidatesPerCheck: Int,
 ) {
+    /** Drivers' road reports; set by the app container. */
+    @Volatile var roadReports: RoadReportsRepo? = null
+
     private val sharedFetchedAt = HashMap<String, Long>()
 
     suspend fun timeContext(): TimeContext {
@@ -104,10 +107,19 @@ class RoutingRepository(
         val ids = res.routes.flatMap { r -> r.segments.map { it.id } }.toSet()
         val (know, counts) = knowledge(ids, driverHash)
         rememberSegments(res.routes)
+        // Drivers' reports (accidents, jams, floods...) and usual jam spots along all candidates: extra minutes where they are.
+        val all = res.routes.flatMap { it.geometry }
+        val (live, spots) = if (all.isEmpty() || roadReports == null) emptyList<app.caro.core.score.RoadReport>() to emptyList() else {
+            val s = all.minOf { it.lat }; val w = all.minOf { it.lon }; val n = all.maxOf { it.lat }; val e = all.maxOf { it.lon }
+            runCatching { roadReports!!.reports(s, w, n, e) }.getOrDefault(emptyList()) to
+                (if (departureMs - System.currentTimeMillis() < 30 * 60_000L) runCatching { roadReports!!.hotspots(s, w, n, e) }.getOrDefault(emptyList()) else emptyList())
+        }
         val ranked = withContext(Dispatchers.Default) {
             val ev = RouteEvaluator(predictor)
             val w = ScoreWeights.of(mode, prefs)
-            RouteRanker.rank(res.routes.map { ev.evaluate(it, departureMs, System.currentTimeMillis(), wx?.condition ?: Condition.NORMAL, know, w, paceRatio) }, mode)
+            RouteRanker.rank(res.routes.map {
+                app.caro.core.score.ReportPenalty.apply(ev.evaluate(it, departureMs, System.currentTimeMillis(), wx?.condition ?: Condition.NORMAL, know, w, paceRatio), live, spots)
+            }, mode)
         }
         return PlanResult(ranked, wx, res.requests, res.rejected, counts.first, counts.second, System.currentTimeMillis() - t0)
     }
