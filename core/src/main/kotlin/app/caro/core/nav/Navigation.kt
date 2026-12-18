@@ -100,6 +100,9 @@ class RouteTracker(val route: CandidateRoute, private val evaluation: RouteEvalu
             val growing = offStreak.size >= 3 && offStreak.last().second >= offStreak[offStreak.size - 3].second - 5
             val clearlyAway = snap.offsetM > tolerance * 2
             confirmedOff = offStreak.size >= (if (clearlyAway) 3 else 5) && spanS >= 5.0 && growing
+            // Not sure yet whether the driver left the route: draw the car where it really is (not held back at the
+            // junction), so it never jumps backwards to the route and then forwards again.
+            if (!confirmedOff) return state(onRoute = true, fix = fix, snapPoint = fix.position, snapBearing = fix.bearingDeg)
         }
         return state(onRoute = !confirmedOff, fix = fix, snapPoint = null, snapBearing = null)
     }
@@ -171,9 +174,9 @@ class AlertPlanner(private val route: CandidateRoute, private val evaluation: Ro
         d - alongM in 150.0..1200.0 && levelHints[k] == null && (levelTried[k]?.let { it >= 0 && nowMs - it > 5000 } ?: true)
     }
 
-    /** The map area to look at for one junction: the route from just before it to 420 m after, plus 80 m. */
+    /** The map area to look at for one junction: the route from just before it to 900 m after (to see a flyover end), plus 80 m. */
     fun levelArea(atM: Double): app.caro.core.geo.Box {
-        val pts = generateSequence(atM - 20) { it + 20 }.takeWhile { it <= atM + 420 }.map { route.line.pointAt(it) }.toList()
+        val pts = generateSequence(atM - 60) { it + 30 }.takeWhile { it <= atM + 900 }.map { route.line.pointAt(it) }.toList()
         val pad = 80 / 111_320.0
         return app.caro.core.geo.Box(pts.minOf { it.lat } - pad, pts.minOf { it.lon } - pad, pts.maxOf { it.lat } + pad, pts.maxOf { it.lon } + pad)
     }
@@ -363,4 +366,38 @@ class RecheckScheduler(private val route: CandidateRoute, val minIntervalMs: Lon
         }
         return null
     }
+}
+
+
+/**
+ * Last guard before the car is drawn: the car never slides backwards while driving. When a new position is a
+ * little behind the one on screen (a fresh route starting from where the car was when it was asked for, a late GPS
+ * fix, a snap to the other carriageway), the car waits there until the real position passes it. A big jump
+ * (over 150 m, e.g. GPS recovered after a tunnel) is accepted at once.
+ */
+class PuckSmoother {
+    private var shown: LatLng? = null
+    private var heading: Double? = null
+    private var held = 0
+
+    fun next(target: LatLng, bearing: Double?, speedMps: Double?): LatLng {
+        val prev = shown
+        if (bearing != null && (speedMps ?: 0.0) > 2.0) heading = bearing   // the way the car is going now (handles U-turns)
+        val moving = (speedMps ?: 0.0) > 2.0
+        if (prev == null || heading == null || !moving) return accept(target, bearing)
+        val d = Geo.distanceM(prev, target)
+        if (d > 150 || d < 0.5) return accept(target, bearing)
+        // Component of the move along the car's heading: negative = backwards.
+        val forward = d * kotlin.math.cos(Math.toRadians(Geo.angleDiff(heading!!, Geo.bearingDeg(prev, target))))
+        // Never hold for more than ~5 updates: if the car really is there, show it.
+        if (forward < -3.0 && held < 5) { held++; return prev }
+        return accept(target, bearing)
+    }
+
+    private fun accept(p: LatLng, bearing: Double?): LatLng {
+        shown = p; held = 0; if (bearing != null && heading == null) heading = bearing
+        return p
+    }
+
+    fun reset() { shown = null; heading = null; held = 0 }
 }

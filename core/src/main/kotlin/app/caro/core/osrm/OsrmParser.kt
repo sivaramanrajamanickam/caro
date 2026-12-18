@@ -26,12 +26,17 @@ class OsrmException(message: String) : Exception(message)
 class OsrmUrls(private val baseUrl: String, private val profile: String = "driving") {
     private fun coords(points: List<LatLng>) = points.joinToString(";") { "%.6f,%.6f".format(java.util.Locale.US, it.lon, it.lat) }
 
-    fun route(points: List<LatLng>, alternatives: Int, exclude: Set<String> = emptySet()): String = buildString {
+    /** [startBearing]: the way the car is heading, so a route from a moving car starts on its own road and direction. */
+    fun route(points: List<LatLng>, alternatives: Int, exclude: Set<String> = emptySet(), startBearing: Double? = null): String = buildString {
         append(baseUrl.trimEnd('/')).append("/route/v1/").append(profile).append('/').append(coords(points))
         append("?overview=full&geometries=polyline6&steps=true&annotations=nodes,distance,duration")
         if (alternatives > 0 && points.size == 2) append("&alternatives=").append(alternatives)
         if (points.size > 2) append("&continue_straight=true")
         if (exclude.isNotEmpty()) append("&exclude=").append(exclude.sorted().joinToString(","))
+        if (startBearing != null) {
+            append("&bearings=").append(((startBearing % 360 + 360) % 360).toInt()).append(",60").append(";".repeat(points.size - 1))
+            append("&radiuses=40").append(";".repeat(points.size - 1))
+        }
     }
 
     /** Travel-time matrix between all points (for ordering multi-stop trips). */

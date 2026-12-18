@@ -1,5 +1,13 @@
 package app.caro.ui
 
+import androidx.compose.foundation.layout.size
+import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.Spacer
@@ -61,6 +69,9 @@ fun SettingsScreen(vm: MainViewModel, onBack: () -> Unit) {
                     androidx.compose.material3.FilterChip(selected = s.theme == k, onClick = { vm.setTheme(k) }, label = { Text(l) })
                 }
             }
+
+            Text("Your car on the map", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 6.dp))
+            CarPicker(s.carShape, s.carColour) { shape, colour -> vm.setCar(shape, colour) }
 
             Text("Screen rotation", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 6.dp))
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -260,4 +271,36 @@ private fun SosSettingsPanel(vm: MainViewModel, sos: app.caro.data.SosSettings) 
         sos.whatsappReady -> "Ready: WhatsApp (you tap Send)"
         else -> "Not set up yet"
     }, style = MaterialTheme.typography.labelMedium, color = if (sos.anyReady) Good else MaterialTheme.colorScheme.error)
+}
+
+
+/** Car shape chips, colour swatches and a live preview of the map icon. */
+@androidx.compose.runtime.Composable
+private fun CarPicker(shape: String, colour: Int, onPick: (String, Int) -> Unit) {
+    val density = androidx.compose.ui.platform.LocalDensity.current.density
+    val current = CarShape.of(shape)
+    Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+        if (current != CarShape.DOT) {
+            val img = androidx.compose.runtime.remember(current, colour) { CarIcon.bitmap(current, colour, density).asImageBitmap() }
+            androidx.compose.foundation.Image(img, contentDescription = "Car preview", modifier = Modifier.padding(4.dp))
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                CarShape.entries.forEach { sh ->
+                    androidx.compose.material3.FilterChip(selected = current == sh, onClick = { onPick(sh.name, colour) }, label = { Text(sh.label) })
+                }
+            }
+            if (current != CarShape.DOT) Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                CarColours.forEach { (name, c) ->
+                    androidx.compose.foundation.layout.Box(
+                        Modifier.size(34.dp).clip(androidx.compose.foundation.shape.CircleShape)
+                            .background(androidx.compose.ui.graphics.Color(c))
+                            .border(if (c == colour) 3.dp else 1.dp, if (c == colour) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
+                                androidx.compose.foundation.shape.CircleShape)
+                            .clickable { onPick(current.name, c) }
+                            .semantics { contentDescription = name })
+                }
+            }
+        }
+    }
 }

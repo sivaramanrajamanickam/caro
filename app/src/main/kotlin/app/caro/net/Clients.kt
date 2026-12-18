@@ -15,6 +15,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -41,7 +42,7 @@ class HttpException(val code: Int, message: String) : IOException(message)
 
 object Http {
     val client: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(6, TimeUnit.SECONDS)
+        .connectTimeout(10, TimeUnit.SECONDS)   // weak mobile signal needs longer than 6 s
         .readTimeout(20, TimeUnit.SECONDS)
         .retryOnConnectionFailure(true)
         .addInterceptor { chain -> chain.proceed(chain.request().newBuilder().header("User-Agent", "CARO/0.1 (Android navigation app)").build()) }
@@ -132,7 +133,15 @@ class OsrmClient(private val server: () -> ServerConfig) {
         try { block() } finally { lastMs = System.currentTimeMillis() }
     }
 
-    suspend fun route(points: List<LatLng>, alternatives: Int, exclude: Set<String>): List<CandidateRoute> {
+    suspend fun route(points: List<LatLng>, alternatives: Int, exclude: Set<String>, startBearing: Double? = null): List<CandidateRoute> {
+        if (startBearing != null) {
+            // Start on the car's own road and direction; if that finds nothing (odd spot), route without it.
+            val first = runCatching {
+                val body = paced { failover.call { base -> Http.get(OsrmUrls(base).route(points, alternatives, exclude, startBearing)) } }
+                withContext(Dispatchers.Default) { OsrmParser.parseRoutes(body, if (points.size > 2) "via" else "main") }
+            }.getOrNull()
+            if (!first.isNullOrEmpty()) return first
+        }
         val body = paced { failover.call { base -> Http.get(OsrmUrls(base).route(points, alternatives, exclude)) } }
         return withContext(Dispatchers.Default) { OsrmParser.parseRoutes(body, if (points.size > 2) "via" else "main") }
     }
@@ -187,9 +196,13 @@ class PhotonClient(private val server: () -> ServerConfig) {
             append("&bbox=99.5,1.1,104.7,6.8")
         }
         // "SMK Malim" is stored as "Sekolah Menengah Kebangsaan Malim" in the map data: search both spellings.
-        val variants = app.caro.core.search.MalaysianQuery.variants(query)
+        // Full addresses: also try without the house number, street + town, taman + town.
+        val variants = (app.caro.core.search.MalaysianQuery.variants(query) + app.caro.core.search.MalaysianQuery.addressFallbacks(query))
+            .distinctBy { it.lowercase() }.take(5)
+        val gate = kotlinx.coroutines.sync.Semaphore(2)   // the free server limits bursts; two at a time is enough
         val all = kotlinx.coroutines.coroutineScope {
-            variants.map { v -> async { runCatching { parse(failover.call { Http.get(url(it, v)) }, near) }.getOrNull() } }.map { it.await() }
+            variants.map { v -> async { gate.withPermit { runCatching { parse(failover.call { Http.get(url(it, v)) }, near) }
+                .onFailure { e -> if (e is kotlinx.coroutines.CancellationException) throw e }.getOrNull() } } }.map { it.await() }
         }
         if (all.all { it == null }) parse(failover.call { Http.get(url(it, query)) }, near)   // surface the real error
         val order = HashMap<String, Int>()
@@ -199,7 +212,7 @@ class PhotonClient(private val server: () -> ServerConfig) {
             if (k !in order) { order[k] = i; merged += r } else order[k] = minOf(order[k]!!, i)
         } }
         fun key(r: PlaceResult) = "${r.name.lowercase()}|${"%.3f".format(r.position.lat)}|${"%.3f".format(r.position.lon)}"
-        return app.caro.core.search.MalaysianQuery.rank(query, merged, { it.name }, { it.distanceM }, { order[key(it)] ?: 10 }).take(12)
+        return app.caro.core.search.MalaysianQuery.rank(query, merged, { it.name }, { it.distanceM }, { order[key(it)] ?: 10 }, { it.address }).take(12)
     }
 
     /**
@@ -235,6 +248,40 @@ class PhotonClient(private val server: () -> ServerConfig) {
             val isRoad = s("osm_key") == "highway" || s("type") == "street"
             PlaceResult(name, addr, pos, kind, near?.let { app.caro.core.geo.Geo.distanceM(it, pos) }, isRoad)
         }.distinctBy { "${it.name}|${"%.4f".format(it.position.lat)}|${"%.4f".format(it.position.lon)}" }
+    }
+}
+
+/**
+ * Second opinion for addresses: Nominatim (OpenStreetMap's own geocoder) reads full Malaysian addresses with
+ * house numbers and postcodes better than Photon. Its fair-use rule is at most 1 request a second and no
+ * search-as-you-type, so CARO only asks it once typing has paused and Photon's answers look weak.
+ */
+class NominatimClient {
+    private val gate = Mutex()
+    private var lastMs = 0L
+
+    suspend fun search(query: String, near: LatLng?): List<PlaceResult> = gate.withLock {
+        val wait = 1100 - (System.currentTimeMillis() - lastMs)
+        if (wait > 0) delay(wait)
+        try {
+            val url = "https://nominatim.openstreetmap.org/search?format=jsonv2&addressdetails=1&limit=8&countrycodes=my,sg" +
+                "&viewbox=99.5,6.8,104.7,1.1&bounded=1&accept-language=en&q=" + Http.enc(query)
+            Http.json.parseToJsonElement(Http.get(url)).jsonArray.mapNotNull { e ->
+                val o = e.jsonObject
+                val lat = o["lat"]?.jsonPrimitive?.content?.toDoubleOrNull() ?: return@mapNotNull null
+                val lon = o["lon"]?.jsonPrimitive?.content?.toDoubleOrNull() ?: return@mapNotNull null
+                val a = o["address"]?.jsonObject
+                fun s(k: String) = a?.get(k)?.jsonPrimitive?.content
+                val street = listOfNotNull(s("house_number"), s("road")).joinToString(" ").ifBlank { null }
+                val name = o["name"]?.jsonPrimitive?.content?.ifBlank { null } ?: street ?: return@mapNotNull null
+                val town = listOfNotNull(s("postcode"), s("city") ?: s("town") ?: s("village")).joinToString(" ").ifBlank { null }
+                val addr = listOfNotNull(street?.takeIf { it != name }, s("suburb") ?: s("neighbourhood") ?: s("residential"), town, s("state"))
+                    .filter { it.isNotBlank() && it != name }.distinct().joinToString(", ")
+                val pos = LatLng(lat, lon)
+                PlaceResult(name, addr, pos, o["type"]?.jsonPrimitive?.content ?: "place", near?.let { app.caro.core.geo.Geo.distanceM(it, pos) },
+                    o["category"]?.jsonPrimitive?.content == "highway")
+            }
+        } finally { lastMs = System.currentTimeMillis() }
     }
 }
 

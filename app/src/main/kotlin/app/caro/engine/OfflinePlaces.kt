@@ -82,7 +82,7 @@ class OfflinePlaces(private val ctx: Context) {
                 }
             }
         }
-        MalaysianQuery.rank(query, out, { it.name }, { it.distanceM }, { 0 }).take(limit)
+        MalaysianQuery.rank(query, out, { it.name }, { it.distanceM }, { 0 }, { it.address }).take(limit)
     }
 
     fun delete() { close(); dir.deleteRecursively(); _status.value = readStatus("Removed", false) }

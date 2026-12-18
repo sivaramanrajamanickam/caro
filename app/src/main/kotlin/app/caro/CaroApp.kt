@@ -1,5 +1,6 @@
 package app.caro
 
+import kotlinx.coroutines.flow.first
 import android.app.ActivityManager
 import android.app.Application
 import android.content.Context
@@ -38,16 +39,35 @@ class AppContainer(ctx: Context) {
     val places = app.caro.engine.OfflinePlaces(ctx)
     val offlineMaps = app.caro.engine.OfflineMaps(ctx)
 
-    /** Place search: online (Photon) + the optional offline Overture file, merged and ranked together. */
-    suspend fun searchPlaces(q: String, near: app.caro.core.geo.LatLng?): List<app.caro.net.PlaceResult> = kotlinx.coroutines.coroutineScope {
+    val nominatim = app.caro.net.NominatimClient()
+
+    /**
+     * Place search: your saved and recent places (work offline), Photon online, and the optional offline Overture
+     * file, merged and ranked together. With [deep], Nominatim is asked too (better at full addresses; used only
+     * after typing pauses because its fair-use rule forbids search-as-you-type).
+     */
+    suspend fun searchPlaces(q: String, near: app.caro.core.geo.LatLng?, deep: Boolean = false): List<app.caro.net.PlaceResult> = kotlinx.coroutines.coroutineScope {
+        val mq = app.caro.core.search.MalaysianQuery
+        val mine = async { runCatching {
+            val favs = db.places().favorites().first().map { app.caro.net.PlaceResult(it.label, it.address, app.caro.core.geo.LatLng(it.lat, it.lon), "saved",
+                near?.let { n -> app.caro.core.geo.Geo.distanceM(n, app.caro.core.geo.LatLng(it.lat, it.lon)) }) }
+            val recents = db.places().recents().first().map { app.caro.net.PlaceResult(it.name, it.address, app.caro.core.geo.LatLng(it.lat, it.lon), "recent",
+                near?.let { n -> app.caro.core.geo.Geo.distanceM(n, app.caro.core.geo.LatLng(it.lat, it.lon)) }) }
+            (favs + recents).filter { mq.nameMatch(q, it.name + " " + it.address) >= 0.75 }
+        }.getOrDefault(emptyList()) }
         val off = async { runCatching { places.search(q, near) }.getOrDefault(emptyList()) }
-        val on = async { runCatching { photon.search(q, near) } }
-        val offline = off.await(); val online = on.await()
-        if (online.isFailure && offline.isEmpty()) throw online.exceptionOrNull()!!
-        val merged = (online.getOrDefault(emptyList()) + offline)
+        val on = async { runCatching { photon.search(q, near) }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it } }
+        val nom = async { if (deep) runCatching { nominatim.search(q, near) }.getOrDefault(emptyList()) else emptyList() }
+        val local = mine.await(); val offline = off.await(); val online = on.await(); val second = nom.await()
+        if (online.isFailure && offline.isEmpty() && local.isEmpty() && second.isEmpty()) throw online.exceptionOrNull()!!
+        val merged = (local + online.getOrDefault(emptyList()) + second + offline)
             .distinctBy { "${it.name.lowercase().take(30)}|${"%.3f".format(it.position.lat)}|${"%.3f".format(it.position.lon)}" }
-        app.caro.core.search.MalaysianQuery.rank(q, merged, { it.name }, { it.distanceM }, { 0 }).take(15)
+        mq.rank(q, merged, { it.name }, { it.distanceM }, { if (it.kind == "saved" || it.kind == "recent") 0 else 2 }, { it.address }).take(15)
     }
+
+    /** True when the best result clearly matches what was typed (then Nominatim isn't needed). */
+    fun goodEnough(q: String, results: List<app.caro.net.PlaceResult>): Boolean =
+        results.take(3).any { app.caro.core.search.MalaysianQuery.nameMatch(q.replace(Regex("\\b\\d{5}\\b"), " "), it.name + " " + it.address) >= 0.85 }
 
     val totalRamMb: Long
     val candidatesPerCheck: Int

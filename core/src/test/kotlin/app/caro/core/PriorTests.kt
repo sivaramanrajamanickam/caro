@@ -229,15 +229,15 @@ class StructureGuessTests {
 
     @org.junit.Test
     fun routeMeetingTheCrossRoadWhileBranchFliesOverItStaysLow() {
-        val geo = listOf(ll(-200.0, 0.0), ll(0.0, 0.0), ll(100.0, -15.0), ll(200.0, -15.0), ll(500.0, -15.0))
-        val flyover = piece(ll(0.0, 0.0), ll(500.0, 0.0))   // unmarked, carries straight on over the junction
+        val geo = listOf(ll(-200.0, 0.0), ll(0.0, 0.0), ll(100.0, -15.0), ll(200.0, -15.0), ll(500.0, -15.0), ll(650.0, 0.0), ll(900.0, 0.0))
+        val flyover = piece(ll(0.0, 0.0), ll(900.0, 0.0))   // unmarked, carries straight on over the junction; we rejoin it later
         org.junit.Assert.assertEquals(app.caro.core.nav.LevelHint.STAY_LOW, infer(geo, listOf(flyover, cross), listOf(0.0, 200.0)))
     }
 
     @org.junit.Test
     fun routeCrossingWhereThereIsNoJunctionIsTheFlyover() {
-        val geo = listOf(ll(-200.0, 0.0), ll(0.0, 0.0), ll(500.0, 0.0))
-        val slip = piece(ll(0.0, 0.0), ll(100.0, -15.0), ll(500.0, -15.0))
+        val geo = listOf(ll(-200.0, 0.0), ll(0.0, 0.0), ll(900.0, 0.0))
+        val slip = piece(ll(0.0, 0.0), ll(100.0, -15.0), ll(500.0, -15.0), ll(650.0, 0.0))   // the road beside the flyover, joining again
         org.junit.Assert.assertEquals(app.caro.core.nav.LevelHint.UP, infer(geo, listOf(slip, cross), listOf(0.0)))
     }
 
@@ -258,11 +258,33 @@ class StructureGuessTests {
 
     @org.junit.Test
     fun roadCutOffAndReappearingAcrossTheRouteMeansWeGoOverIt() {
-        val geo = listOf(ll(-200.0, 0.0), ll(0.0, 0.0), ll(500.0, 0.0))
-        val slip = piece(ll(0.0, 0.0), ll(100.0, -15.0), ll(500.0, -15.0))
+        val geo = listOf(ll(-200.0, 0.0), ll(0.0, 0.0), ll(900.0, 0.0))
+        val slip = piece(ll(0.0, 0.0), ll(100.0, -15.0), ll(500.0, -15.0), ll(650.0, 0.0))
         val west = piece(ll(200.0, -200.0), ll(200.0, -25.0))   // stops short of the route...
         val east = piece(ll(200.0, 20.0), ll(200.0, 200.0))     // ...and carries on 45 m later
         org.junit.Assert.assertEquals(app.caro.core.nav.LevelHint.UP, infer(geo, listOf(slip, west, east), listOf(0.0)))
+    }
+
+    @org.junit.Test
+    fun forkThatNeverComesBackNeedsTwoClues() {
+        // A fork drifting away (no "eye") with a single crossing clue: not enough for a guess.
+        val geo = listOf(ll(-200.0, 0.0), ll(0.0, 0.0), ll(900.0, 0.0))
+        val fork = piece(ll(0.0, 0.0), ll(100.0, -15.0), ll(500.0, -30.0), ll(900.0, -200.0))
+        org.junit.Assert.assertNull(infer(geo, listOf(fork, cross), listOf(0.0)))
+    }
+
+    @org.junit.Test
+    fun smallRoadsAndSlipRoadsNeverGetAFlyoverGuess() {
+        val geo = listOf(ll(-200.0, 0.0), ll(0.0, 0.0), ll(900.0, 0.0))
+        val line = app.caro.core.geo.MeasuredLine(geo)
+        val js = listOf((0 until 2000).map { it.toDouble() }.minBy { a -> kotlin.math.abs((line.pointAt(a).lat - 4.6) * 111_320.0) })
+        val beside = listOf(ll(0.0, 0.0), ll(100.0, -15.0), ll(500.0, -15.0), ll(650.0, 0.0))
+        fun guess(own: String, branch: app.caro.core.nav.RoadPiece) = app.caro.core.nav.RoadLevels.infer(line, 200.0,
+            listOf(branch, cross, app.caro.core.nav.RoadPiece(0, geo, own)), js)
+        org.junit.Assert.assertEquals(app.caro.core.nav.LevelHint.UP, guess("primary", app.caro.core.nav.RoadPiece(0, beside, "primary")))
+        org.junit.Assert.assertNull(guess("minor", app.caro.core.nav.RoadPiece(0, beside, "minor")))           // taman road
+        org.junit.Assert.assertNull(guess("primary", app.caro.core.nav.RoadPiece(0, beside, "minor")))         // side lane off a main road
+        org.junit.Assert.assertNull(guess("primary", app.caro.core.nav.RoadPiece(0, beside, "primary", ramp = true)))   // slip road
     }
 
     @org.junit.Test
@@ -349,5 +371,54 @@ class TollTests {
             planner.alerts(st).filter { "Toll" in it.text }.forEach { texts += it.text }
         }
         org.junit.Assert.assertEquals(texts.toString(), listOf("Toll plaza ahead in 1 km: Plaza Tol A").size, texts.size)
+    }
+}
+
+class PuckTests {
+    @org.junit.Test
+    fun carNeverSlidesBackwardsButBigJumpsAndUTurnsAreAccepted() {
+        val s = app.caro.core.nav.PuckSmoother()
+        val a = Fixtures.offset(Fixtures.KL, 0.0, 0.0); val b = Fixtures.offset(Fixtures.KL, 50.0, 0.0)
+        s.next(a, 90.0, 10.0); org.junit.Assert.assertEquals(b, s.next(b, 90.0, 10.0))
+        org.junit.Assert.assertEquals(b, s.next(Fixtures.offset(Fixtures.KL, 30.0, 0.0), 90.0, 10.0))    // 20 m back: held
+        val far = Fixtures.offset(Fixtures.KL, 300.0, 0.0)
+        org.junit.Assert.assertEquals(far, s.next(far, 90.0, 10.0))                                      // big jump: accepted
+        val back = Fixtures.offset(Fixtures.KL, 280.0, 0.0)
+        org.junit.Assert.assertEquals(back, s.next(back, 270.0, 10.0))                                  // U-turn: accepted
+    }
+
+    @org.junit.Test
+    fun leavingTheRouteShowsTheRealPositionInsteadOfHoldingAtTheJunction() {
+        val n = 41
+        val pts = (0 until n).map { Fixtures.offset(Fixtures.KL, it * 50.0, 0.0) }
+        val steps = listOf(Fixtures.Step(0, "depart", null, "Jalan A"), Fixtures.Step(40, "arrive", null, "Jalan A"))
+        val r = app.caro.core.osrm.OsrmParser.parseRoutes(Fixtures.osrmJson(pts, (0 until n).map { 100L + it }, List(n - 1) { 15.0 }, emptySet(), steps), "t").single()
+        val t = app.caro.core.nav.RouteTracker(r, null)
+        var time = 0L
+        for (x in 0..500 step 20) { t.update(app.caro.core.nav.Fix(time, Fixtures.offset(Fixtures.KL, x.toDouble(), 0.0), 5.0, 14.0, 90.0)); time += 1400 }
+        // Turns off to the east: first fixes off the route are drawn where they are.
+        val off = Fixtures.offset(Fixtures.KL, 505.0, 45.0)
+        val st = t.update(app.caro.core.nav.Fix(time, off, 5.0, 14.0, 10.0))
+        org.junit.Assert.assertTrue(app.caro.core.geo.Geo.distanceM(st.snapped, off) < 1.0)
+    }
+}
+
+class AddressSearchTests {
+    @org.junit.Test
+    fun fullAddressGetsFallbackSearchesWithoutHouseNumber() {
+        val f = app.caro.core.search.MalaysianQuery.addressFallbacks("No 12, Jln SS2/24, Tmn Sea, 47300 Petaling Jaya")
+        org.junit.Assert.assertTrue(f.toString(), f.any { it.startsWith("Jln SS2/24") && "Petaling Jaya" in it })
+        org.junit.Assert.assertTrue(f.toString(), f.none { it.contains("No 12") })
+        org.junit.Assert.assertTrue(app.caro.core.search.MalaysianQuery.addressFallbacks("Tesco").isEmpty())
+    }
+
+    @org.junit.Test
+    fun townInTheAddressAndPostcodeCount() {
+        data class P(val name: String, val address: String, val km: Double)
+        val items = listOf(P("Tesco", "Jalan Sungai Chua, 43000 Kajang, Selangor", 20.0), P("Tesco", "Jalan Ipoh, 51200 Kuala Lumpur", 3.0))
+        val r = app.caro.core.search.MalaysianQuery.rank("Tesco Kajang", items, { it.name }, { it.km * 1000 }, { 0 }, { it.address })
+        org.junit.Assert.assertEquals("Jalan Sungai Chua, 43000 Kajang, Selangor", r.first().address)
+        val r2 = app.caro.core.search.MalaysianQuery.rank("Tesco 43000", items, { it.name }, { it.km * 1000 }, { 0 }, { it.address })
+        org.junit.Assert.assertEquals("Jalan Sungai Chua, 43000 Kajang, Selangor", r2.first().address)
     }
 }

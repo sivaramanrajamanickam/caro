@@ -103,13 +103,44 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         searchJob = viewModelScope.launch {
             delay(350)   // debounce while typing
             _search.update { it.copy(loading = true) }
-            runCatching { c.searchPlaces(q.trim(), _location.value?.position) }
-                .onSuccess { r -> _search.update { it.copy(results = r, loading = false) } }
-                .onFailure { e -> _search.update { it.copy(loading = false, error = "Search needs internet (${e.message?.take(40)})") } }
+            val near = _location.value?.position
+            var result = try { Result.success(c.searchPlaces(q.trim(), near)) }
+                catch (e: kotlinx.coroutines.CancellationException) { throw e }   // the user typed more: not an error
+                catch (e: Exception) { Result.failure(e) }
+            if (result.isFailure) {   // one quiet retry: the free server sometimes drops a request
+                delay(1200)
+                result = try { Result.success(c.searchPlaces(q.trim(), near)) }
+                    catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { Result.failure(e) }
+            }
+            result.onSuccess { r -> _search.update { it.copy(results = r, loading = false, error = null) } }
+                .onFailure { e -> _search.update { it.copy(loading = false, error = searchError(e)) } }
+            // Weak answers (e.g. a full address)? Once typing has paused, ask OpenStreetMap's address search too.
+            val first = result.getOrNull().orEmpty()
+            if (!c.goodEnough(q.trim(), first)) {
+                delay(700)
+                _search.update { it.copy(loading = true) }
+                try {
+                    val deep = c.searchPlaces(q.trim(), near, deep = true)
+                    _search.update { it.copy(results = deep, loading = false, error = null) }
+                } catch (e: kotlinx.coroutines.CancellationException) { throw e
+                } catch (e: Exception) { _search.update { it.copy(loading = false) } }
+            }
         }
     }
 
     fun clearSearch() { _search.value = SearchUi() }
+
+    /** Plain words: offline vs. a busy server are different problems. */
+    private fun searchError(e: Throwable): String {
+        val cm = getApplication<android.app.Application>().getSystemService(android.net.ConnectivityManager::class.java)
+        val online = runCatching { cm.getNetworkCapabilities(cm.activeNetwork)?.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true }.getOrDefault(true)
+        return when {
+            !online -> "No internet connection. Saved and recent places still work."
+            e is java.net.SocketTimeoutException -> "The search server is slow right now. Try again in a moment."
+            e is app.caro.net.HttpException && e.code == 429 -> "The free search server is busy. Try again in a few seconds."
+            else -> "Search server didn't answer (${e.javaClass.simpleName}). Try again."
+        }
+    }
 
     fun choose(d: Destination) {
         viewModelScope.launch { c.db.places().addRecent(RecentPlace(name = d.name, address = d.address, lat = d.position.lat, lon = d.position.lon, usedMs = System.currentTimeMillis())) }
@@ -397,6 +428,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun updatePlacesNow() = viewModelScope.launch { c.places.update(force = false) }
     fun setWhatIf(on: Boolean, kmh: Int) = viewModelScope.launch { c.settings.setWhatIf(on, kmh) }
     fun setTheme(v: String) = viewModelScope.launch { c.settings.setTheme(v) }
+    fun setCar(shape: String, colour: Int) = viewModelScope.launch { c.settings.setCar(shape, colour) }
     fun setAlerts(b: Boolean, t: Boolean, l: Boolean) = viewModelScope.launch { c.settings.setAlerts(b, t, l) }
     fun setWeekend(w: WeekendRule) = viewModelScope.launch { c.settings.setWeekend(w) }
     fun addHoliday(d: LocalDate) = viewModelScope.launch { c.settings.setHolidays(c.settings.current().holidays + d) }

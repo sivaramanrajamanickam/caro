@@ -91,6 +91,7 @@ class RoutingRepository(
         driverHash: String?,
         paceRatio: Double,
         wanted: Int = candidatesPerCheck,
+        startBearing: Double? = null,
     ): PlanResult {
         val t0 = System.currentTimeMillis()
         val exclude = buildSet { if (prefs.avoidTolls && mode == RouteMode.PERSONAL) add("toll"); if (prefs.avoidMotorways && mode == RouteMode.PERSONAL) add("motorway") }
@@ -99,7 +100,7 @@ class RoutingRepository(
                 s.vias.split(';').mapNotNull { p -> p.split(',').takeIf { it.size == 2 }?.let { LatLng(it[0].toDouble(), it[1].toDouble()) } },
                 s.actualS, s.plannedS, s.trips, s.lastUsedMs)
         }, origin, destination).map { it.vias }
-        val gen = CandidateGenerator({ pts, alts, ex -> osrm.route(pts, alts, ex) })
+        val gen = CandidateGenerator({ pts, alts, ex -> osrm.route(pts, alts, ex, startBearing) })
         val res = gen.generate(CandidateRequest(origin, destination, wanted, exclude, shortcuts = shortcuts))
         val wx = weather.current(origin)
         val time = timeContext()

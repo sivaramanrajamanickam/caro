@@ -28,8 +28,21 @@ data class StructureRecord(val lat: Double, val lon: Double, val approachDeg: Do
 /** A place on the route where a structure question can be asked or looked up. */
 data class Spot(val lat: Double, val lon: Double, val approachDeg: Double, val side: String)
 
-/** A road from the map tiles: [level] > 0 bridge/flyover, < 0 tunnel/underpass, 0 ground. */
-data class RoadPiece(val level: Int, val line: List<LatLng>)
+/**
+ * A road from the map tiles: [level] > 0 bridge/flyover, < 0 tunnel/underpass, 0 ground.
+ * [cls] is the map's road class (motorway, trunk, primary, secondary, tertiary, minor, service; "" = unknown)
+ * and [ramp] marks slip roads / link roads.
+ */
+data class RoadPiece(val level: Int, val line: List<LatLng>, val cls: String = "", val ramp: Boolean = false) {
+    /** Roads that get flyovers in Malaysia: highways and main roads. Nobody builds one for a taman road. */
+    val big get() = cls.isEmpty() || cls in BIG
+    /** Roads a flyover can pass over (anything but small lanes and service roads). */
+    val crossable get() = cls.isEmpty() || cls !in SMALL
+    companion object {
+        val BIG = setOf("motorway", "trunk", "primary", "secondary")
+        val SMALL = setOf("minor", "service", "track", "path")
+    }
+}
 
 /**
  * Works out whether the planned route goes up a flyover, stays below it, or takes an underpass,
@@ -90,24 +103,36 @@ object RoadLevels {
         fun xy(p: LatLng) = (p.lon - origin.lon) * kx to (p.lat - origin.lat) * ky
         fun junctionNear(a: Double) = junctionsM.any { kotlin.math.abs(it - a) < 15 }
 
+        // 1. Size: the road we're on at the split must be a highway or main road.
+        val before = route.pointAt(atM - 20)
+        val ownBearing = Geo.bearingDeg(route.pointAt(atM - 40), before)
+        val own = pieces.mapNotNull { pc -> sameWayDistance(before, ownBearing, pc.line)?.takeIf { it <= 8.0 }?.let { pc to it } }.minByOrNull { it.second }?.first
+        if (own != null && !own.big) return null
+
         // The real route geometry (OSRM vertices) from the split onwards, with along-distances.
         val pts = ArrayList<Pair<LatLng, Double>>()
         pts += origin to atM
         for (i in route.points.indices) { val c = route.cumulative[i]; if (c > atM && c < end) pts += route.points[i] to c }
         pts += route.pointAt(end) to end
 
-        // A branch: same direction, starts at the split (within 6 m in the first 25 m) and then runs 6-40 m away.
+        // 2. A branch: a big road (not a slip road) going the same way, starting at the split (within 6 m in the first
+        //    25 m), then running 6-40 m beside us for at least 50 m. A short slip lane or a side road can't qualify.
         val branch = pieces.filter { pc ->
+            if (!pc.big || pc.ramp) return@filter false
             val starts = (0..2).any { i -> val pr = route.pointAt(atM + i * 10.0)
                 (sameWayDistance(pr, Geo.bearingDeg(pr, route.pointAt(atM + i * 10.0 + 8)), pc.line) ?: 99.0) <= 6.0 }
             val apart = (4..15).count { i -> val pr = route.pointAt(atM + i * 10.0)
                 val d = sameWayDistance(pr, Geo.bearingDeg(pr, route.pointAt(atM + i * 10.0 + 8)), pc.line); d != null && d in 6.0..40.0 }
-            starts && apart >= 3
+            starts && apart >= 5
         }
         if (branch.isEmpty()) return null
 
-        for (pc in pieces) {
-            if (pc in branch) continue
+        // 3. Clues of a structure. Each gives a direction; a guess needs either the flyover "eye" shape
+        //    (the two roads split, run side by side and join again, as the road beside a flyover does)
+        //    or two clues that agree.
+        val clues = ArrayList<LevelHint>()
+        crossing@ for (pc in pieces) {
+            if (pc in branch || !pc.crossable) continue
             for (i in 0 until pc.line.size - 1) {
                 val c1 = xy(pc.line[i]); val c2 = xy(pc.line[i + 1])
                 for (j in 0 until pts.size - 1) {
@@ -117,18 +142,30 @@ object RoadLevels {
                     if (along < atM + 20) continue   // the split junction itself
                     val ang = Geo.angleDiff(Geo.bearingDeg(r1, r2), Geo.bearingDeg(pc.line[i], pc.line[i + 1]))
                     if (ang < 40 || ang > 140) continue
-                    if (!junctionNear(along)) return LevelHint.UP
+                    if (!junctionNear(along)) { clues += LevelHint.UP; break@crossing }
                     val crossPoint = Geo.interpolate(r1, r2, hit.first)
-                    if (branch.any { b -> crossesAndContinues(b, c1, c2, ::xy, crossPoint) }) return LevelHint.STAY_LOW
+                    if (branch.any { b -> crossesAndContinues(b, c1, c2, ::xy, crossPoint) }) { clues += LevelHint.STAY_LOW; break@crossing }
                 }
             }
         }
         // Roads drawn on top of each other (stacked, within 4 m, running together for 40 m+) with no junction joining
         // them: one is built over the other. The one that keeps the straight line of the approach is the flyover;
         // the one that swings out to the side and comes back underneath is the road below.
-        stackedHint(route, atM, end, pieces, branch, junctionsM)?.let { return it }
+        stackedHint(route, atM, end, pieces.filter { it.big }, branch, junctionsM)?.let { clues += it }
         // A road cut off beside the route that shows up again on the other side, with no junction: it goes under/over us.
-        val ends = pieces.filter { it !in branch && it.line.size >= 2 }.flatMap { pc ->
+        cutOffHint(route, atM, end, pieces.filter { it !in branch && it.crossable }, ::junctionNear)?.let { clues += it }
+
+        if (clues.isEmpty()) return null
+        val eye = branch.any { rejoins(route, atM, it, pieces) }
+        return when {
+            eye -> clues.first()
+            clues.size >= 2 && clues.all { it == clues.first() } -> clues.first()
+            else -> null
+        }
+    }
+
+    private fun cutOffHint(route: MeasuredLine, atM: Double, end: Double, others: List<RoadPiece>, junctionNear: (Double) -> Boolean): LevelHint? {
+        val ends = others.filter { it.line.size >= 2 }.flatMap { pc ->
             listOf(pc.line.last() to Geo.bearingDeg(pc.line[pc.line.size - 2], pc.line.last()), pc.line.first() to Geo.bearingDeg(pc.line[1], pc.line.first()))
         }
         for ((p1, b1) in ends) {
@@ -148,6 +185,37 @@ object RoadLevels {
             }
         }
         return null
+    }
+
+    /**
+     * The flyover "eye": the branch (followed through the next map pieces it connects to) is 6-40 m from the route
+     * for 60 m or more and later comes back to within 6 m of it, 100-900 m after the split. That is the shape of a
+     * flyover and the road beside/below it. A fork or a slip road to a side road never comes back.
+     */
+    private fun rejoins(route: MeasuredLine, atM: Double, branch: RoadPiece, pieces: List<RoadPiece>): Boolean {
+        val chain = ArrayList(branch.line)
+        val used = HashSet<RoadPiece>(); used += branch
+        repeat(8) {
+            val tail = chain.last(); val heading = Geo.bearingDeg(chain[chain.size - 2], tail)
+            val next = pieces.firstOrNull { pc -> pc !in used && pc.line.size >= 2 && Geo.distanceM(pc.line.first(), tail) < 3.0 &&
+                Geo.angleDiff(heading, Geo.bearingDeg(pc.line[0], pc.line[1])) < 60 } ?: return@repeat
+            used += next; chain += next.line.drop(1)
+        }
+        // Walk the chain every 10 m (map lines can have long straight pieces with no vertex in between).
+        var apartM = 0.0
+        for (k in 0 until chain.size - 1) {
+            val len = Geo.distanceM(chain[k], chain[k + 1]); val n = maxOf(1, (len / 10).toInt())
+            for (q in 0 until n) {
+                val p = Geo.interpolate(chain[k], chain[k + 1], q.toDouble() / n)
+                val sn = route.snap(p) ?: continue
+                if (sn.distanceAlongM < atM - 5 || sn.distanceAlongM > atM + 900) continue
+                when {
+                    sn.offsetM in 6.0..40.0 -> apartM += len / n
+                    sn.offsetM <= 6.0 && apartM >= 60 && sn.distanceAlongM >= atM + 100 -> return true
+                }
+            }
+        }
+        return false
     }
 
     private fun stackedHint(route: MeasuredLine, atM: Double, end: Double, pieces: List<RoadPiece>, branch: List<RoadPiece>, junctionsM: List<Double>): LevelHint? {

@@ -302,7 +302,8 @@ class NavigationController(
                 val s = settings.current()
                 // While driving, keep the check light (the 3D map is already using memory): 3 candidates on low-RAM phones.
                 val wanted = if (lowRam) 3 else routing.candidatesPerCheck
-                val plan = routing.plan(fix.position, dest, System.currentTimeMillis(), s.mode, s.prefs, driverHash(settings.ensureDriverId()), s.calibration.ratio, wanted)
+                val plan = routing.plan(fix.position, dest, System.currentTimeMillis(), s.mode, s.prefs, driverHash(settings.ensureDriverId()), s.calibration.ratio, wanted,
+                    startBearing = fix.bearingDeg?.takeIf { (fix.speedMps ?: 0.0) > 3.0 })
                 val best = plan.ranked.firstOrNull() ?: return@launch
                 val now = java.time.LocalTime.now().withNano(0).withSecond(0)
                 CrashLog.note("route check got ${plan.ranked.size} candidates")

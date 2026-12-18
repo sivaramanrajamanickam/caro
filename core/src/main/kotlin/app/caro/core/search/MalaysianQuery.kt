@@ -64,14 +64,47 @@ object MalaysianQuery {
         return want.count { w -> have.any { it == w || (w.length >= 3 && it.startsWith(w)) } }.toDouble() / want.size
     }
 
+    private val POSTCODE = Regex("\\b(\\d{5})\\b")
+    private val HOUSE_NO = Regex("^(no\\.?|lot|unit|blok|block)?\\s*[0-9][0-9a-z/-]*,?\\s+", RegexOption.IGNORE_CASE)
+
+    /** A 5-digit Malaysian postcode in the query, if any. */
+    fun postcode(query: String): String? = POSTCODE.find(query)?.groupValues?.get(1)
+
     /**
-     * Rank: names that contain every typed word first, then the nearest. Photon's own order breaks ties,
-     * so a famous place far away no longer beats the school down the road with the same name.
+     * Extra searches for full addresses ("No 12, Jalan SS2/24, Taman Sea, 47300 Petaling Jaya"): the map often has the
+     * street but not the house number, so also look for the address without the house number, the street with
+     * the town, and the taman with the town.
      */
-    fun <T> rank(query: String, items: List<T>, name: (T) -> String, distanceM: (T) -> Double?, photonOrder: (T) -> Int): List<T> =
-        items.sortedBy { item ->
-            val match = nameMatch(query, name(item))
+    fun addressFallbacks(query: String): List<String> {
+        val parts = query.split(',').map { it.trim() }.filter { it.isNotEmpty() }
+        val looksLikeAddress = parts.size >= 2 || HOUSE_NO.containsMatchIn(query.trim()) || postcode(query) != null
+        if (!looksLikeAddress) return emptyList()
+        val noHouse = parts.mapIndexed { i, p -> if (i == 0) p.replace(HOUSE_NO, "").trim() else p }.filter { it.isNotEmpty() && !it.matches(Regex("(?i)(no\\.?|lot)\\s*\\S+")) }
+        val town = noHouse.lastOrNull()?.replace(POSTCODE, "")?.trim()?.takeIf { it.isNotEmpty() && noHouse.size >= 2 }
+        val street = noHouse.firstOrNull { p -> tokens(p).firstOrNull()?.let { (SHORT_TO_LONG[it] ?: it) in setOf("jalan", "lorong", "persiaran", "lebuh", "lebuhraya") } == true }
+        val area = noHouse.firstOrNull { p -> tokens(p).firstOrNull()?.let { (SHORT_TO_LONG[it] ?: it) in setOf("taman", "kampung", "bandar", "desa", "bukit") } == true }
+        return listOfNotNull(
+            noHouse.joinToString(", "),
+            if (street != null && town != null) "$street, $town" else street,
+            if (area != null && town != null) "$area, $town" else area,
+        ).map { it.trim() }.filter { it.length >= 3 && !it.equals(query.trim(), ignoreCase = true) }.distinctBy { it.lowercase() }.take(3)
+    }
+
+    /**
+     * Rank: places whose name has every typed word first; words found only in the address (town, taman) still
+     * count; the postcode typed must match; then the nearest. Photon's own order breaks ties, so a famous place
+     * far away no longer beats the school down the road with the same name.
+     */
+    fun <T> rank(query: String, items: List<T>, name: (T) -> String, distanceM: (T) -> Double?, photonOrder: (T) -> Int,
+                 address: (T) -> String = { "" }): List<T> {
+        val pc = postcode(query)
+        val q = query.replace(HOUSE_NO, "").replace(POSTCODE, " ")
+        return items.sortedBy { item ->
+            val inName = nameMatch(q, name(item))
+            val anywhere = nameMatch(q, name(item) + " " + address(item))
             val km = (distanceM(item) ?: 300_000.0) / 1000.0
-            (1.0 - match) * 6.0 + ln(1.0 + km / 5.0) + photonOrder(item) * 0.15
+            val pcScore = when { pc == null -> 0.0; address(item).contains(pc) -> -1.5; else -> 0.5 }
+            (1.0 - inName) * 3.0 + (1.0 - anywhere) * 4.0 + pcScore + ln(1.0 + km / 5.0) + photonOrder(item) * 0.15
         }
+    }
 }

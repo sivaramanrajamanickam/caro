@@ -119,9 +119,7 @@ class CaroMapController(private val map: MapLibreMap, private val style: Style, 
             if (!lc.isLocationComponentActivated) {
                 lc.activateLocationComponent(LocationComponentActivationOptions.builder(view.context, style)
                     .useDefaultLocationEngine(false)
-                    .locationComponentOptions(LocationComponentOptions.builder(view.context)
-                        .foregroundTintColor(Color.parseColor("#1565F0")).bearingTintColor(Color.parseColor("#1565F0"))
-                        .accuracyAlpha(0.15f).build())
+                    .locationComponentOptions(carOptions())
                     .build())
                 lc.addOnCameraTrackingChangedListener(object : OnCameraTrackingChangedListener {
                     override fun onCameraTrackingDismissed() { following = false; onTrackingDismissed() }
@@ -129,11 +127,42 @@ class CaroMapController(private val map: MapLibreMap, private val style: Style, 
                 })
             }
             lc.isLocationComponentEnabled = true
+            if (carShape != CarShape.DOT) lc.renderMode = RenderMode.GPS
         }
     }
 
+    private var carShape = CarShape.SEDAN
+    private var carColour = 0xFFF4F5F7.toInt()
+
+    /** The car drawn on the map: a top-down car in the driver's choice of shape and colour, or the classic blue dot. */
+    fun setCar(shape: CarShape, colour: Int) {
+        if (shape == carShape && colour == carColour) return
+        carShape = shape; carColour = colour
+        runCatching {
+            val lc = map.locationComponent
+            if (lc.isLocationComponentActivated) {
+                lc.applyStyle(carOptions())
+                lc.renderMode = if (shape == CarShape.DOT) RenderMode.NORMAL else RenderMode.GPS
+            }
+        }
+    }
+
+    private fun carOptions(): LocationComponentOptions {
+        val b = LocationComponentOptions.builder(view.context).accuracyAlpha(0.15f)
+        if (carShape == CarShape.DOT) {
+            return b.foregroundTintColor(Color.parseColor("#1565F0")).bearingTintColor(Color.parseColor("#1565F0")).build()
+        }
+        val name = "caro-car-${carShape.name}-${carColour}"
+        if (style.getImage(name) == null) style.addImage(name, CarIcon.bitmap(carShape, carColour, view.resources.displayMetrics.density))
+        return b.gpsName(name).foregroundName(name).foregroundStaleName(name)
+            .minZoomIconScale(0.55f).maxZoomIconScale(1.0f).build()
+    }
+
     /** Moves the car puck. During navigation the position is the GPS fix snapped onto the route. */
-    fun updateCar(position: LatLng, bearing: Double?, fix: Fix?) {
+    private val smoother = app.caro.core.nav.PuckSmoother()
+
+    fun updateCar(target: LatLng, bearing: Double?, fix: Fix?) {
+        val position = smoother.next(target, bearing, fix?.speedMps)   // never slides backwards while driving
         runCatching {
             val l = Location("caro").apply {
                 latitude = position.lat; longitude = position.lon; time = fix?.timeMs ?: System.currentTimeMillis()
@@ -212,6 +241,7 @@ class CaroMapController(private val map: MapLibreMap, private val style: Style, 
             val brunnel = if (f.hasProperty("brunnel")) f.getStringProperty("brunnel") else null
             val layer = if (f.hasProperty("layer")) f.getNumberProperty("layer")?.toInt() else null
             val level = app.caro.core.nav.RoadLevels.levelOf(brunnel, layer)
+            val ramp = f.hasProperty("ramp") && (f.getNumberProperty("ramp")?.toInt() ?: 0) == 1
             val lines: List<List<org.maplibre.geojson.Point>> = when (val g = f.geometry()) {
                 is org.maplibre.geojson.LineString -> listOf(g.coordinates())
                 is org.maplibre.geojson.MultiLineString -> g.coordinates()
@@ -219,7 +249,7 @@ class CaroMapController(private val map: MapLibreMap, private val style: Style, 
             }
             for (l in lines) {
                 if (l.none { it.latitude() in south..north && it.longitude() in west..east }) continue
-                out += app.caro.core.nav.RoadPiece(level, l.map { LatLng(it.latitude(), it.longitude()) })
+                out += app.caro.core.nav.RoadPiece(level, l.map { LatLng(it.latitude(), it.longitude()) }, cls.orEmpty(), ramp)
             }
         }
         out

@@ -78,6 +78,10 @@ fun HomeScreen(vm: MainViewModel) {
             onLongPress = { p -> if (drive.mode == DriveMode.IDLE) vm.chooseOnMap(p) },
             onTap = { c, pt -> if (plan.result != null) c.routeAt(pt)?.let { vm.select(it) } })
 
+        LaunchedEffect(map, settings?.carShape, settings?.carColour) {
+            val st = settings ?: return@LaunchedEffect
+            map?.setCar(CarShape.of(st.carShape), st.carColour)
+        }
         // ---- keep the map in sync with state ----
         LaunchedEffect(map, loc, drive.nav, drive.lastFix) {
             val m = map ?: return@LaunchedEffect
