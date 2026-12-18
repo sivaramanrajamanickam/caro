@@ -275,3 +275,26 @@ class StructureGuessTests {
         org.junit.Assert.assertNull(app.caro.core.nav.RoadLevels.fromRecords(spot.copy(approachDeg = 180.0), listOf(rec)).first)
     }
 }
+
+class StackedRoadTests {
+    private fun ll(n: Double, e: Double) = app.caro.core.geo.LatLng(4.6 + n / 111_320.0, 101.1 + e / 110_640.0)
+    private fun piece(vararg p: app.caro.core.geo.LatLng) = app.caro.core.nav.RoadPiece(0, p.toList())
+
+    @org.junit.Test
+    fun routeKeepingStraightOverAStackedRoadIsTheFlyover() {
+        // Route goes straight; the slip road swings 20 m left then comes back and runs right underneath us (no junction).
+        val geo = listOf(ll(-200.0, 0.0), ll(0.0, 0.0), ll(600.0, 0.0))
+        val slip = piece(ll(0.0, 0.0), ll(80.0, -20.0), ll(150.0, -20.0))
+        val below = piece(ll(150.0, -20.0), ll(200.0, -1.0), ll(400.0, -1.0))   // under the route from n=200
+        val h = app.caro.core.nav.RoadLevels.infer(app.caro.core.geo.MeasuredLine(geo), 200.0, listOf(app.caro.core.nav.RoadPiece(0, geo), slip, below), listOf(200.0))
+        org.junit.Assert.assertEquals(app.caro.core.nav.LevelHint.UP, h)
+    }
+
+    @org.junit.Test
+    fun routeSwingingOutAndUnderTheStraightRoadStaysLow() {
+        val geo = listOf(ll(-200.0, 0.0), ll(0.0, 0.0), ll(80.0, -20.0), ll(150.0, -20.0), ll(200.0, -1.0), ll(600.0, -1.0))
+        val flyover = piece(ll(0.0, 0.0), ll(600.0, 0.0))   // straight on, drawn over our road from n=200
+        val h = app.caro.core.nav.RoadLevels.infer(app.caro.core.geo.MeasuredLine(geo), 200.0, listOf(app.caro.core.nav.RoadPiece(0, geo), flyover), listOf(200.0))
+        org.junit.Assert.assertEquals(app.caro.core.nav.LevelHint.STAY_LOW, h)
+    }
+}

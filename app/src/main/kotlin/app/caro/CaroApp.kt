@@ -80,7 +80,7 @@ class CaroApp : Application() {
             val d = container.navigation.ui.value
             "mode=${d.mode} route=${d.route?.route?.let { r -> "${(r.distanceM / 1000).toInt()}km/${r.geometry.size}pts/${r.maneuvers.size}turns/${r.splits.size}splits" } ?: "-"} " +
                 "offRoute=${d.nav?.offRoute} rechecking=${d.rechecking} stopsLeft=${d.stopsLeft} pip=${app.caro.MainActivity.inPip.value} " +
-                "offlineMap=${container.offlineMaps.state.value::class.simpleName} ram=${totalRamMb}MB candidates=$candidatesPerCheck"
+                "offlineMap=${container.offlineMaps.state.value::class.simpleName} ram=${container.totalRamMb}MB candidates=${container.candidatesPerCheck}"
         }
         container.scope.launch {
             // A crash report that couldn't be sent last time (no signal): try again.

@@ -123,6 +123,10 @@ object RoadLevels {
                 }
             }
         }
+        // Roads drawn on top of each other (stacked, within 4 m, running together for 40 m+) with no junction joining
+        // them: one is built over the other. The one that keeps the straight line of the approach is the flyover;
+        // the one that swings out to the side and comes back underneath is the road below.
+        stackedHint(route, atM, end, pieces, branch, junctionsM)?.let { return it }
         // A road cut off beside the route that shows up again on the other side, with no junction: it goes under/over us.
         val ends = pieces.filter { it !in branch && it.line.size >= 2 }.flatMap { pc ->
             listOf(pc.line.last() to Geo.bearingDeg(pc.line[pc.line.size - 2], pc.line.last()), pc.line.first() to Geo.bearingDeg(pc.line[1], pc.line.first()))
@@ -144,6 +148,44 @@ object RoadLevels {
             }
         }
         return null
+    }
+
+    private fun stackedHint(route: MeasuredLine, atM: Double, end: Double, pieces: List<RoadPiece>, branch: List<RoadPiece>, junctionsM: List<Double>): LevelHint? {
+        for (pc in pieces) {
+            var run = 0.0; var runStart = -1.0
+            var a = atM + 40
+            while (a <= end) {
+                val p = route.pointAt(a)
+                val d = parallelDistance(p, Geo.bearingDeg(p, route.pointAt(a + 8)), pc.line)
+                if (d != null && d <= 4.0) { if (runStart < 0) runStart = a; run += 10 } else { run = 0.0; runStart = -1.0 }
+                if (run >= 40) {
+                    // Joined by a junction where the overlap starts? Then it's just the same road, not stacked.
+                    if (junctionsM.any { kotlin.math.abs(it - runStart) < 20 }) break
+                    // The piece must not be the route's own road (that runs with us all the way): it has to part from us
+                    // somewhere between the split and the overlap, then come back on top of / under us.
+                    val between = generateSequence(atM + 10) { it + 10 }.takeWhile { it < runStart }.toList()
+                    val apart = between.count { b -> val q = route.pointAt(b); (parallelDistance(q, Geo.bearingDeg(q, route.pointAt(b + 8)), pc.line) ?: 99.0) > 6.0 }
+                    if (apart < 3) break
+                    val approach = Geo.bearingDeg(route.pointAt(atM - 60), route.pointAt(atM))
+                    val routeSwing = swing(route.points.filterIndexed { i, _ -> route.cumulative[i] in atM..runStart }, route.pointAt(atM), approach)
+                    val branchSwing = branch.minOf { b -> swing(b.line, route.pointAt(atM), approach) }
+                    return if (routeSwing + 3 < branchSwing) LevelHint.UP else if (branchSwing + 3 < routeSwing) LevelHint.STAY_LOW else null
+                }
+                a += 10
+            }
+        }
+        return null
+    }
+
+    /** How far (m) a line swings sideways from the straight line through [from] on [bearing], within 250 m ahead. */
+    private fun swing(line: List<LatLng>, from: LatLng, bearing: Double): Double {
+        var m = 0.0
+        for (p in line) {
+            val dist = Geo.distanceM(from, p); if (dist < 1 || dist > 250) continue
+            val off = dist * kotlin.math.sin(Math.toRadians(Geo.turnDeg(bearing, Geo.bearingDeg(from, p))))
+            m = maxOf(m, kotlin.math.abs(off))
+        }
+        return m
     }
 
     /** True if branch [b] crosses segment c1-c2 at an inner point and runs on for 30 m+ past it. */
