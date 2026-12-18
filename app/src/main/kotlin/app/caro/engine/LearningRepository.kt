@@ -121,15 +121,50 @@ class LearningRepository(
     suspend fun sync(): Int {
         val s = settings.current()
         if (!s.shareAnonymous || !supabase.configured || !s.consentGiven) return 0
+        val hash = driverHash(s.driverId)
         var sent = 0
-        while (true) {
-            val batch = db.learning().unuploaded()
-            if (batch.isEmpty()) break
-            supabase.upload(driverHash(s.driverId), batch)
-            db.learning().markUploaded(batch.map { it.id })
-            sent += batch.size
-            if (batch.size < 500) break
+        var dropped = 0
+        var lastError: String? = null
+        // The server only accepts summaries from the last 14 days; older ones are marked done without sending.
+        val oldest = System.currentTimeMillis() - 13 * 86_400_000L
+
+        /** Sends a batch; when the server refuses it, splits it so one bad row can't block the rest forever. */
+        suspend fun send(rows: List<TraversalEntity>) {
+            if (rows.isEmpty()) return
+            try {
+                supabase.upload(hash, rows)
+                db.learning().markUploaded(rows.map { it.id }); sent += rows.size
+            } catch (e: app.caro.net.HttpException) {
+                lastError = e.message
+                if (e.code !in 400..499) throw e           // server or network trouble: try again later
+                if (rows.size == 1) { db.learning().markUploaded(rows.map { it.id }); dropped++; return }
+                send(rows.subList(0, rows.size / 2)); send(rows.subList(rows.size / 2, rows.size))
+            }
         }
+
+        try {
+            while (true) {
+                val batch = db.learning().unuploaded()
+                if (batch.isEmpty()) break
+                val (stale, fresh) = batch.partition { it.entryMs < oldest }
+                if (stale.isNotEmpty()) { db.learning().markUploaded(stale.map { it.id }); dropped += stale.size }
+                send(fresh.filter { it.observedS > 0 && it.normalisedS > 0 && it.lengthM > 0 })
+                fresh.filterNot { it.observedS > 0 && it.normalisedS > 0 && it.lengthM > 0 }.takeIf { it.isNotEmpty() }?.let {
+                    db.learning().markUploaded(it.map { r -> r.id }); dropped += it.size
+                }
+                if (batch.size < 500) break
+            }
+        } catch (e: Exception) {
+            lastError = e.message ?: e.javaClass.simpleName
+            CrashLog.note("sync failed: ${lastError?.take(120)}")
+        }
+        val time = java.time.LocalDateTime.now().format(java.time.format.DateTimeFormatter.ofPattern("d MMM, h:mm a", java.util.Locale.ENGLISH))
+        if (sent > 0 || dropped > 0 || lastError != null)
+            settings.setSyncStatus(buildString {
+                append("Last upload $time: $sent road summaries sent")
+                if (dropped > 0) append(", $dropped skipped")
+                if (lastError != null && sent == 0) append(". Problem: ${lastError!!.take(90)}")
+            })
         return sent
     }
 }
@@ -137,13 +172,10 @@ class LearningRepository(
 class LearnWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, params) {
     override suspend fun doWork(): Result {
         val c = (applicationContext as CaroApp).container
-        return try {
-            c.learning.processPending()
-            runCatching { c.learning.sync() }
-            Result.success()
-        } catch (e: Exception) {
-            if (runAttemptCount < 8) Result.retry() else Result.failure()
-        }
+        // Upload whatever is ready even when one trip can't be processed yet (e.g. map matching offline).
+        val processed = runCatching { c.learning.processPending() }
+        runCatching { c.learning.sync() }
+        return if (processed.isSuccess) Result.success() else if (runAttemptCount < 8) Result.retry() else Result.failure()
     }
 
     companion object {

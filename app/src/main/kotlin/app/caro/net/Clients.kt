@@ -277,9 +277,12 @@ class SupabaseClient(private val server: () -> ServerConfig) {
                     put("driver_hash", driverHash); put("journey_hash", t.journeyId.hashCode().toString(16))
                     put("segment_id", t.segmentId); put("entry_at", java.time.Instant.ofEpochMilli(t.entryMs).toString())
                     put("day_key", t.dayKey); put("bucket", t.bucket); put("condition", t.condition)
-                    put("observed_s", t.observedS); put("normalised_s", t.normalisedS); put("stopped_s", t.stoppedS)
-                    put("base_s", t.baseS); put("length_m", t.lengthM); put("quality", t.quality)
-                    put("plausibility", t.plausibility); put("z", t.z); put("road_name", t.roadName)
+                    // Values kept inside the database's checks (and finite: NaN is not valid JSON).
+                    fun f(v: Double, lo: Double, hi: Double) = if (v.isFinite()) v.coerceIn(lo, hi) else lo
+                    put("observed_s", f(t.observedS, 0.01, 7200.0)); put("normalised_s", f(t.normalisedS, 0.01, 7200.0))
+                    put("stopped_s", f(t.stoppedS, 0.0, 7200.0))
+                    put("base_s", f(t.baseS, 0.0, 7200.0)); put("length_m", f(t.lengthM, 0.01, 5000.0)); put("quality", f(t.quality, 0.0, 1.0))
+                    put("plausibility", t.plausibility); put("z", t.z.takeIf { it.isFinite() }); put("road_name", t.roadName)
                     put("model_version", t.modelVersion)
                 })
             }

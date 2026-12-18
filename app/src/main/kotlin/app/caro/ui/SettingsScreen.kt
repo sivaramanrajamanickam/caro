@@ -127,6 +127,8 @@ fun SettingsScreen(vm: MainViewModel, onBack: () -> Unit) {
                 "If sharing is on, only per-road-segment summaries (road id, time slot, travel time) are uploaded with a random ID, never your GPS trail, name or phone number. " +
                 "Your data is never sold.", style = MaterialTheme.typography.bodySmall)
             Toggle("Share anonymous road summaries", s.shareAnonymous, vm::setShare)
+            if (s.shareAnonymous && s.syncStatus.isNotBlank())
+                Text(s.syncStatus, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Text(if (s.server.syncConfigured) "Shared database: connected" else "Shared database: not set up yet (add the Supabase secrets in GitHub, or enter them below)",
                 style = MaterialTheme.typography.labelMedium, color = if (s.server.syncConfigured) Good else MaterialTheme.colorScheme.onSurfaceVariant)
             OutlinedButton(onClick = { confirmDelete = true }, modifier = Modifier.padding(top = 6.dp)) { Text("Delete all my data on this phone", color = MaterialTheme.colorScheme.error) }

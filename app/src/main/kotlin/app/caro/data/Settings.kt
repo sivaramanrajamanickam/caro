@@ -62,6 +62,7 @@ data class CaroSettings(
     val whatIfKmh: Int = 40,
     val orientation: String = "auto",       // auto | portrait | landscape
     val pipAuto: Boolean = true,
+    val syncStatus: String = "",            // last upload of road summaries, shown under the sharing toggle
     val askStructures: Boolean = true,      // optional: after a trip, ask about suspected flyovers the map doesn't show            // shrink to picture-in-picture when leaving the app while navigating
     val placesEnabled: Boolean = false,     // offline Overture place search (optional download)
     val placesWifiOnly: Boolean = true,
@@ -92,6 +93,7 @@ class SettingsRepo(private val ctx: Context) {
         val orientation = stringPreferencesKey("orientation")
         val pipAuto = booleanPreferencesKey("pip_auto")
         val askStructures = booleanPreferencesKey("ask_structures")
+        val syncStatus = stringPreferencesKey("sync_status")
         val placesWifi = booleanPreferencesKey("places_wifi")
         val placesMonths = intPreferencesKey("places_months")
         val whatIfKmh = intPreferencesKey("whatif_kmh")
@@ -137,6 +139,7 @@ class SettingsRepo(private val ctx: Context) {
         orientation = p[K.orientation] ?: "auto",
         pipAuto = p[K.pipAuto] ?: true,
         askStructures = p[K.askStructures] ?: true,
+        syncStatus = p[K.syncStatus] ?: "",
         placesWifiOnly = p[K.placesWifi] ?: true,
         placesMonths = p[K.placesMonths] ?: 1,
         driving = app.caro.core.learn.DrivingProfile(p[K.accel] ?: 1.4, p[K.brake] ?: 1.8, p[K.drvTrips] ?: 0),
@@ -176,6 +179,7 @@ class SettingsRepo(private val ctx: Context) {
     suspend fun setVoice(v: Boolean) = ctx.store.edit { it[K.voice] = v }
     suspend fun setDriving(d: app.caro.core.learn.DrivingProfile) = ctx.store.edit { it[K.accel] = d.accelMps2; it[K.brake] = d.brakeMps2; it[K.drvTrips] = d.trips }
     suspend fun setAskStructures(v: Boolean) = ctx.store.edit { it[K.askStructures] = v }
+    suspend fun setSyncStatus(v: String) = ctx.store.edit { it[K.syncStatus] = v }
     suspend fun setDisplay(orientation: String, pipAuto: Boolean) = ctx.store.edit { it[K.orientation] = orientation; it[K.pipAuto] = pipAuto }
     suspend fun setPlaces(on: Boolean, wifiOnly: Boolean, months: Int) = ctx.store.edit { it[K.placesOn] = on; it[K.placesWifi] = wifiOnly; it[K.placesMonths] = months }
     suspend fun setWhatIf(on: Boolean, kmh: Int) = ctx.store.edit { it[K.whatIfOn] = on; it[K.whatIfKmh] = kmh }

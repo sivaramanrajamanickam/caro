@@ -15,7 +15,9 @@ import psycopg
 
 import consensus as cs
 
-RETENTION_DAYS = int(os.environ.get("CARO_RETENTION_DAYS", "90"))
+RETENTION_DAYS = int(os.environ.get("CARO_RETENTION_DAYS", "14"))   # full raw summaries (the learned weights are kept)
+SAMPLE_DAYS = 90        # after that, 1 in 5 raw summaries is kept up to this age, for LightGBM training
+FREE_LIMIT_MB = 500     # Supabase free plan
 LGBM_MIN_ROWS = int(os.environ.get("CARO_LGBM_MIN_ROWS", "20000"))
 
 
@@ -244,6 +246,43 @@ def road_reports(conn) -> str:
     return f"road reports: {jams} jam cells updated, {len(cams)} speed camera reports filed, {old} old reports deleted"
 
 
+def db_mb(conn) -> float:
+    return conn.execute("select pg_database_size(current_database())").fetchone()[0] / 1e6
+
+
+def save_space(conn) -> str:
+    """Keeps the database inside the free 500 MB. Normal tidy-up every night; tighter steps only when it gets full."""
+    size = db_mb(conn)
+    tight = size > FREE_LIMIT_MB * 0.7      # 350 MB
+    urgent = size > FREE_LIMIT_MB * 0.85    # 425 MB
+    keep_days = 7 if tight else RETENTION_DAYS
+    n = {}
+    # Raw summaries: all for keep_days, then a 1-in-5 sample (none when urgent) up to SAMPLE_DAYS.
+    n["raw summaries"] = conn.execute(
+        """delete from segment_observations where consumed and entry_at < now() - make_interval(days => %s)
+           and (%s or id %% 5 <> 0 or entry_at < now() - make_interval(days => %s))""", (keep_days, urgent, SAMPLE_DAYS)).rowcount
+    # History of earlier beliefs: everything for 2 weeks, then one snapshot day a week (Sundays), 180 days max.
+    n["history rows"] = conn.execute(
+        """delete from segment_weights_history where snapshot_at < now() - interval '14 days'
+           and (extract(isodow from snapshot_at) <> 7 or snapshot_at < now() - make_interval(days => %s))""",
+        (60 if tight else 180,)).rowcount
+    # Quiet roads: a slot seen on a single trip that hasn't been driven again in 60 days (30 when tight) says little.
+    n["quiet-road slots"] = conn.execute(
+        """delete from segment_weights where condition <> 'MODEL' and journeys <= %s and updated_at < now() - make_interval(days => %s)""",
+        (2 if urgent else 1, 30 if tight else 60)).rowcount
+    if tight:
+        n["old crash reports"] = conn.execute("delete from crash_reports where received_at < now() - interval '60 days'").rowcount
+        n["checked flyover flags"] = conn.execute("delete from structure_flags where checked_at < now() - interval '30 days'").rowcount
+    conn.commit()
+    after = db_mb(conn)
+    note = f"Space saver: {after:.0f} MB of {FREE_LIMIT_MB} MB used; removed " + ", ".join(f"{v} {k}" for k, v in n.items())
+    if urgent:
+        print(f"::warning::Database is {after:.0f} MB, close to the free {FREE_LIMIT_MB} MB limit. Tight mode is on; consider Supabase Pro.")
+    elif tight:
+        print(f"::notice::Database is {after:.0f} MB (over 70% of the free limit): keeping fewer old rows.")
+    return note
+
+
 def size_report(conn) -> str:
     """Database size and the biggest tables, so the free 500 MB limit can be watched in the job log."""
     total = conn.execute("select pg_database_size(current_database())").fetchone()[0]
@@ -290,11 +329,9 @@ def main() -> int:
             notes.append(f"{changed} weight rows updated")
             conn.execute("insert into model_training_history (observations_in, accepted, quarantined, segments_updated, notes) values (%s,%s,%s,%s,%s)",
                          (len(obs), res.accepted, res.quarantined, changed, "; ".join(notes)))
-        deleted = conn.execute("delete from segment_observations where consumed and entry_at < now() - make_interval(days => %s)", (RETENTION_DAYS,)).rowcount
         conn.execute("delete from incident_reports where expires_at < now()")
-        conn.execute("delete from segment_weights_history where snapshot_at < now() - interval '365 days'")
+        print(save_space(conn))
         conn.commit()
-        print(f"Deleted {deleted} old observations")
         print(train_lightgbm(conn))
         try:
             import structure_check
