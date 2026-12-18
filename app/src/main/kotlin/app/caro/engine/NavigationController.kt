@@ -207,6 +207,20 @@ class NavigationController(
     }
 
     /** Look ahead in the map tiles at the next junctions/splits for flyovers and underpasses (cheap: a few per route). */
+    private var missedJob: kotlinx.coroutines.Job? = null
+
+    /** For the next decision 250 m - 3 km ahead: how far would the wrong road take us? One request at a time. */
+    private fun checkMissedTurns(alongM: Double) {
+        val p = planner ?: return; val dest = destination ?: return
+        if (missedJob?.isActive == true) return
+        val m = p.missedChecksDue(alongM).firstOrNull() ?: return
+        missedJob = scope.launch(Dispatchers.IO) {
+            val d = routing.distanceFrom(p.wrongStart(m), m.wrongBearing?.toDouble(), dest) ?: return@launch
+            p.setMissedCost(m, d)
+            CrashLog.note("missed-turn cost at +${(m.distanceAlongM - alongM).toInt()} m: ${(p.missedCostM[m.distanceAlongM.toInt()] ?: 0.0).toInt()} m")
+        }
+    }
+
     private fun probeLevels(alongM: Double, nowMs: Long) {
         val p = planner ?: return
         val probe = levelProbe
@@ -262,6 +276,7 @@ class NavigationController(
         _ui.update { it.copy(nav = state, lastFix = fix, recordedKm = it.recordedKm + km) }
 
         runCatching { probeLevels(state.distanceAlongM, fix.timeMs) }
+        runCatching { checkMissedTurns(state.distanceAlongM) }
         runCatching { queueQuestions(state) }
         scope.launch {
             val s = settings.current()

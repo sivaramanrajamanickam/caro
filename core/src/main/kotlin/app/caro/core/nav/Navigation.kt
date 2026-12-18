@@ -74,6 +74,7 @@ class RouteTracker(val route: CandidateRoute, private val evaluation: RouteEvalu
         val firstFix = lastGood == null
         lastGood = fix.position
         fix.speedMps?.let { lastSpeed = it }
+        noteSpeed(fix.speedMps, fix.timeMs)
         val stopped = speedNow < 1.2
 
         val window = 60  // vertices ahead to search: enough for a few hundred metres on urban roads
@@ -107,21 +108,67 @@ class RouteTracker(val route: CandidateRoute, private val evaluation: RouteEvalu
         return state(onRoute = !confirmedOff, fix = fix, snapPoint = null, snapBearing = null)
     }
 
+    // ---- time remaining: live speed for the next few minutes, the learned road times (scaled by your pace) after that ----
+    private var startMs = 0L
+    private var startAlong = 0.0
+    private var speedEma = -1.0
+    private var speedEmaMs = 0L
+    private var pace = 1.0
+    private var shownS = -1.0
+
+    /** Predicted seconds from the start of the route to [along] (learned/predicted times per road segment). */
+    private fun predictedTo(along: Double): Double {
+        val ev = evaluation ?: return along / 11.0
+        return ev.segments.sumOf { s ->
+            when {
+                s.segment.endDistanceM <= along -> s.prediction.meanS
+                s.segment.startDistanceM >= along -> 0.0
+                else -> s.prediction.meanS * (along - s.segment.startDistanceM) / s.segment.lengthM.coerceAtLeast(1.0)
+            }
+        }
+    }
+
+    private fun noteSpeed(speedMps: Double?, timeMs: Long) {
+        val v = speedMps ?: return
+        if (speedEma < 0) { speedEma = v; speedEmaMs = timeMs; return }
+        val dt = ((timeMs - speedEmaMs) / 1000.0).coerceIn(0.0, 30.0); speedEmaMs = timeMs
+        speedEma += (v - speedEma) * (1 - kotlin.math.exp(-dt / 20.0))   // ~20 s average: ignores a brake tap, follows a real change
+    }
+
+    /**
+     * Seconds to the destination. The next stretch (what you'd cover in ~2.5 minutes at your current average speed)
+     * uses that speed: if nothing changes drastically, that's where you'll be. Beyond it, the road-by-road prediction,
+     * scaled by how your actual pace on this trip compares with the prediction so far. Updates every GPS fix.
+     */
+    private fun eta(along: Double, remainingM: Double, nowMs: Long): Double {
+        if (startMs == 0L) { startMs = nowMs; startAlong = along }
+        val total = predictedTo(line.lengthM)
+        val predRest = (total - predictedTo(along)).coerceAtLeast(0.0)
+        val elapsedS = (nowMs - startMs) / 1000.0
+        val predDone = predictedTo(along) - predictedTo(startAlong)
+        if (elapsedS >= 90 && along - startAlong >= 800 && predDone > 30) {
+            val ratio = (elapsedS / predDone).coerceIn(0.6, 2.5)
+            pace += (ratio - pace) * 0.1
+        }
+        val v = speedEma
+        val target = if (v >= 2.5 && remainingM > 0) {
+            val horizon = minOf(remainingM, maxOf(400.0, v * 150))
+            val nearS = horizon / v
+            val restPred = (total - predictedTo(along + horizon)).coerceAtLeast(0.0)
+            nearS + restPred * pace
+        } else predRest * pace   // stopped or crawling: the usual time for the rest, at your pace
+        // Settle smoothly (no jumping between fixes) but follow real changes within a few seconds.
+        shownS = if (shownS < 0) target else shownS + (target - shownS) * 0.35
+        return shownS.coerceAtLeast(0.0)
+    }
+
     private fun state(onRoute: Boolean, fix: Fix, snapPoint: LatLng?, snapBearing: Double?): NavState {
         val along = lastAlong
         val idx = route.maneuvers.indexOfFirst { it.distanceAlongM > along + 5 }
         val next = route.maneuvers.getOrNull(idx)
         val then = if (idx >= 0) route.maneuvers.getOrNull(idx + 1) else null
         val remainingM = (line.lengthM - along).coerceAtLeast(0.0)
-        val remainingS = evaluation?.let { ev ->
-            ev.segments.sumOf { s ->
-                when {
-                    s.segment.endDistanceM <= along -> 0.0
-                    s.segment.startDistanceM >= along -> s.prediction.meanS
-                    else -> s.prediction.meanS * (s.segment.endDistanceM - along) / s.segment.lengthM
-                }
-            }
-        } ?: (remainingM / 11.0)
+        val remainingS = eta(along, remainingM, fix.timeMs)
         val road = route.segments.lastOrNull { it.startDistanceM <= along }?.roadName.orEmpty()
         val onLine = line.pointAt(along)
         val i = line.indexAt(along).coerceIn(0, maxOf(0, line.points.size - 2))
@@ -154,6 +201,31 @@ class AlertPlanner(private val route: CandidateRoute, private val evaluation: Ro
     fun bendsAhead() = bends
 
     /** Live drivers' reports (accident, jam, flood, police, speed camera, hazard) near the route; refreshed every few minutes. */
+    // ---- cost of missing a turn: extra distance if the driver takes the other road at an upcoming decision ----
+    /** Maneuver along-distance (int) -> extra metres to the destination if it is missed. */
+    val missedCostM = java.util.concurrent.ConcurrentHashMap<Int, Double>()
+    private val missedChecked = HashSet<Int>()
+
+    /** The next real decisions (turns, exits, forks) 250 m - 3 km ahead whose miss-cost isn't known yet. */
+    fun missedChecksDue(alongM: Double): List<Maneuver> = route.maneuvers.filter { m ->
+        m.wrongBearing != null && m.distanceAlongM - alongM in 250.0..3000.0 && m.distanceAlongM.toInt() !in missedChecked &&
+            m.type !in setOf(ManeuverType.DEPART, ManeuverType.ARRIVE, ManeuverType.CONTINUE, ManeuverType.NEW_NAME, ManeuverType.NOTIFICATION)
+    }.take(1).onEach { missedChecked += it.distanceAlongM.toInt() }
+
+    /** A point 50 m down the wrong road at [m], to route from (with its bearing). */
+    fun wrongStart(m: Maneuver): LatLng {
+        val b = Math.toRadians((m.wrongBearing ?: m.bearingAfter).toDouble())
+        val d = 50.0
+        return LatLng(m.location.lat + kotlin.math.cos(b) * d / 111_320.0,
+            m.location.lon + kotlin.math.sin(b) * d / (111_320.0 * kotlin.math.cos(Math.toRadians(m.location.lat))))
+    }
+
+    /** Records the cost once the wrong-branch route is known ([wrongDistanceM] from [wrongStart] to the destination). */
+    fun setMissedCost(m: Maneuver, wrongDistanceM: Double) {
+        val right = route.line.lengthM - m.distanceAlongM
+        missedCostM[m.distanceAlongM.toInt()] = (wrongDistanceM + 50.0 - right).coerceAtLeast(0.0)
+    }
+
     @Volatile var reports: List<app.caro.core.score.RoadReport> = emptyList()
     /** Toll plazas on the route (distance along, plaza); set once when the route starts. */
     @Volatile var tolls: List<Pair<Double, app.caro.core.score.TollPlaza>> = emptyList()
@@ -190,7 +262,7 @@ class AlertPlanner(private val route: CandidateRoute, private val evaluation: Ro
         if (pieces.isEmpty()) { levelTried[k] = nowMs; return null }   // tiles not loaded yet
         levelTried[k] = -1
         RoadLevels.decide(route.line, atM, pieces)?.let { return LevelCall(it, LevelSource.MAP).also { c -> levelHints[k] = c } }
-        if (pieces.any { it.level != 0 }) return null   // the map does tag structures here, just not a split one
+        if (RoadLevels.onlyRoadStructures(pieces).any { it.level != 0 }) return null   // the map does tag structures here, just not a split one
         return RoadLevels.infer(route.line, atM, pieces, route.junctionDistancesM)?.let { LevelCall(it, LevelSource.GUESS).also { c -> levelHints[k] = c } }
     }
 
@@ -218,6 +290,13 @@ class AlertPlanner(private val route: CandidateRoute, private val evaluation: Ro
                 d <= far && d > mid * 1.5 && m.type != ManeuverType.ARRIVE ->
                     fire(out, "far$key", AlertKind.MANEUVER_FAR, "In ${Instructions.distance(d)}, ${text.replaceFirstChar { it.lowercase() }}")
             }
+            // Critical decisions: missing this one costs a long detour, so say so early (and how much).
+            missedCostM[m.distanceAlongM.toInt()]?.takeIf { it >= 2000 }?.let { cost ->
+                val warnAt = if (cost >= 5000) maxOf(1200.0, v * 55) else maxOf(700.0, v * 35)
+                val km = if (cost >= 10_000) "${(cost / 1000).toInt()} km" else "%.1f km".format(java.util.Locale.US, cost / 1000)
+                if (d in (mid * 1.2)..warnAt) fire(out, "miss$key", AlertKind.LANE,
+                    "Important: ${text.replaceFirstChar { it.lowercase() }} in ${Instructions.distance(d)}. Missing it adds about $km.", urgent = cost >= 5000)
+            }
             // Lane changes need more time on fast roads: warn early as well.
             if (d in mid..far) Instructions.laneAdvice(m.lanes)?.let { fire(out, "lanefar$key", AlertKind.LANE, "Lane change ahead: ${it.replaceFirstChar { c -> c.lowercase() }}") }
             // No lane data in the map: on wide roads, still tell the driver which side to be on, early enough
@@ -240,6 +319,9 @@ class AlertPlanner(private val route: CandidateRoute, private val evaluation: Ro
         }
         // Flyover / underpass: say plainly whether to go up, stay low, or take the underpass.
         for ((k, call) in levelHints) {
+            // Shape guesses are never announced while driving (too many wrong ones). They are only checked later
+            // against the full map's road connections; drivers' answers and the map's own bridge tags are announced.
+            if (call.source == LevelSource.GUESS) continue
             val h = call.hint
             val d = k - state.distanceAlongM
             if (d < 0) continue

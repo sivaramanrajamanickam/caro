@@ -35,6 +35,8 @@ data class Maneuver(
     val destinations: String?,
     val distanceAlongM: Double,     // from the route start
     val lanes: List<Lane>,          // empty when the map has no lane data here
+    /** Bearing of the other road a driver is most likely to take by mistake here (closest to ours), if any. */
+    val wrongBearing: Int? = null,
 )
 
 /**

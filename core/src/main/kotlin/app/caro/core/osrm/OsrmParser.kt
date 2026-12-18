@@ -124,6 +124,14 @@ object OsrmParser {
                     bearingAfter = m["bearing_after"]?.jsonPrimitive?.intOrNull ?: 0,
                     exit = m["exit"]?.jsonPrimitive?.intOrNull, roadName = name, roadRef = st.s("ref"),
                     destinations = st.s("destinations"), distanceAlongM = along, lanes = firstLanes,
+                    wrongBearing = ints.firstOrNull()?.jsonObject?.let { io ->
+                        val bs = io["bearings"]?.jsonArray?.mapNotNull { it.jsonPrimitive.intOrNull } ?: emptyList()
+                        val out = io["out"]?.jsonPrimitive?.intOrNull; val inn = io["in"]?.jsonPrimitive?.intOrNull
+                        val entry = io["entry"]?.jsonArray?.map { it.jsonPrimitive.content == "true" } ?: emptyList()
+                        if (out == null || out !in bs.indices) null
+                        else bs.indices.filter { it != out && it != inn && entry.getOrElse(it) { false } }
+                            .minByOrNull { Geo.angleDiff(bs[out].toDouble(), bs[it].toDouble()) }?.let { bs[it] }
+                    },
                 )
                 stepNames += loc to name
                 ints.forEachIndexed { k, iEl ->

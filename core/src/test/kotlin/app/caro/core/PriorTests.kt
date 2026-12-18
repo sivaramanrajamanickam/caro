@@ -169,17 +169,20 @@ class RoadLevelTests {
     // Flyover goes straight on (bridge), the ground road drifts 15 m to the left then runs alongside.
     private val flyover = app.caro.core.nav.RoadPiece(1, listOf(ll(50.0, 0.0), ll(500.0, 0.0)))
     private val ground = app.caro.core.nav.RoadPiece(0, listOf(ll(0.0, 0.0), ll(50.0, 0.0), ll(150.0, -15.0), ll(500.0, -15.0)))
+    private val crossRoad = app.caro.core.nav.RoadPiece(0, listOf(ll(300.0, -100.0), ll(300.0, 100.0)), "primary")   // what the flyover passes over
 
     @org.junit.Test
     fun routeBelowTheFlyoverSaysStayLow() {
         val route = app.caro.core.geo.MeasuredLine(listOf(ll(-200.0, 0.0), ll(0.0, 0.0), ll(50.0, 0.0), ll(150.0, -15.0), ll(500.0, -15.0)))
-        org.junit.Assert.assertEquals(app.caro.core.nav.LevelHint.STAY_LOW, app.caro.core.nav.RoadLevels.decide(route, 200.0, listOf(flyover, ground)))
+        org.junit.Assert.assertEquals(app.caro.core.nav.LevelHint.STAY_LOW, app.caro.core.nav.RoadLevels.decide(route, 200.0, listOf(flyover, ground, crossRoad)))
     }
 
     @org.junit.Test
     fun routeOnTheFlyoverSaysGoUp() {
         val route = app.caro.core.geo.MeasuredLine(listOf(ll(-200.0, 0.0), ll(0.0, 0.0), ll(500.0, 0.0)))
-        org.junit.Assert.assertEquals(app.caro.core.nav.LevelHint.UP, app.caro.core.nav.RoadLevels.decide(route, 200.0, listOf(flyover, ground)))
+        org.junit.Assert.assertEquals(app.caro.core.nav.LevelHint.UP, app.caro.core.nav.RoadLevels.decide(route, 200.0, listOf(flyover, ground, crossRoad)))
+        // The same bridge over a river (no road under it) is just road for the driver: no "go up" call.
+        org.junit.Assert.assertNull(app.caro.core.nav.RoadLevels.decide(route, 200.0, listOf(flyover, ground)))
     }
 
     @org.junit.Test
@@ -205,7 +208,8 @@ class LevelAlertTests {
         // Map: the road we take (ground) goes north; a flyover starts 50 m in, 15 m to the east.
         val ground = app.caro.core.nav.RoadPiece(0, (0..10).map { Fixtures.offset(Fixtures.KL, 1500.0, it * 50.0) })
         val flyover = app.caro.core.nav.RoadPiece(1, (1..10).map { Fixtures.offset(Fixtures.KL, 1515.0, it * 50.0) })
-        org.junit.Assert.assertEquals(app.caro.core.nav.LevelHint.STAY_LOW, planner.checkLevel(due, listOf(ground, flyover), 0)?.hint)
+        val under = app.caro.core.nav.RoadPiece(0, listOf(Fixtures.offset(Fixtures.KL, 1450.0, 300.0), Fixtures.offset(Fixtures.KL, 1600.0, 300.0)), "secondary")
+        org.junit.Assert.assertEquals(app.caro.core.nav.LevelHint.STAY_LOW, planner.checkLevel(due, listOf(ground, flyover, under), 0)?.hint)
         val texts = ArrayList<String>(); var t = 0L
         for (x in 0..1500 step 20) {
             val st = tracker.update(app.caro.core.nav.Fix(t, Fixtures.offset(Fixtures.KL, x.toDouble(), 0.0), 5.0, 14.0, 90.0)); t += 1400
@@ -420,5 +424,40 @@ class AddressSearchTests {
         org.junit.Assert.assertEquals("Jalan Sungai Chua, 43000 Kajang, Selangor", r.first().address)
         val r2 = app.caro.core.search.MalaysianQuery.rank("Tesco 43000", items, { it.name }, { it.km * 1000 }, { 0 }, { it.address })
         org.junit.Assert.assertEquals("Jalan Sungai Chua, 43000 Kajang, Selangor", r2.first().address)
+    }
+}
+
+class EtaTests {
+    @org.junit.Test
+    fun timeRemainingFollowsTheCurrentSpeed() {
+        val n = 41
+        val pts = (0 until n).map { Fixtures.offset(Fixtures.KL, it * 50.0, 0.0) }
+        val steps = listOf(Fixtures.Step(0, "depart", null, "Jalan A"), Fixtures.Step(40, "arrive", null, "Jalan A"))
+        val r = app.caro.core.osrm.OsrmParser.parseRoutes(Fixtures.osrmJson(pts, (0 until n).map { 100L + it }, List(n - 1) { 15.0 }, emptySet(), steps), "t").single()
+        val t = app.caro.core.nav.RouteTracker(r, null)
+        var time = 0L; var st: app.caro.core.nav.NavState? = null
+        for (x in 0..1000 step 20) { st = t.update(app.caro.core.nav.Fix(time, Fixtures.offset(Fixtures.KL, x.toDouble(), 0.0), 5.0, 20.0, 90.0)); time += 1000 }
+        // 1000 m left at a steady 20 m/s (72 km/h): about 50 s, not the slower default guess.
+        org.junit.Assert.assertEquals(50.0, st!!.remainingS, 8.0)
+        org.junit.Assert.assertEquals(1000.0, st.remainingM, 30.0)
+    }
+}
+
+class MissedTurnTests {
+    @org.junit.Test
+    fun costlyTurnIsAnnouncedEarlyWithTheDetour() {
+        val n = 41
+        val pts = (0 until n).map { if (it <= 30) Fixtures.offset(Fixtures.KL, it * 50.0, 0.0) else Fixtures.offset(Fixtures.KL, 1500.0, (it - 30) * 50.0) }
+        val steps = listOf(Fixtures.Step(0, "depart", null, "Jalan A"), Fixtures.Step(30, "turn", "left", "Jalan B"), Fixtures.Step(40, "arrive", null, "Jalan B"))
+        val r = app.caro.core.osrm.OsrmParser.parseRoutes(Fixtures.osrmJson(pts, (0 until n).map { 100L + it }, List(n - 1) { 15.0 }, setOf(30), steps), "t").single()
+        val tracker = app.caro.core.nav.RouteTracker(r, null); val planner = app.caro.core.nav.AlertPlanner(r, null)
+        val turn = r.maneuvers.first { it.type == app.caro.core.model.ManeuverType.TURN }
+        planner.setMissedCost(turn, 8000.0)   // the other road: 8 km to the destination instead of 0.5 km
+        val texts = ArrayList<String>(); var t = 0L
+        for (x in 0..1400 step 20) {
+            val st = tracker.update(app.caro.core.nav.Fix(t, Fixtures.offset(Fixtures.KL, x.toDouble(), 0.0), 5.0, 14.0, 90.0)); t += 1400
+            planner.alerts(st).forEach { texts += it.text }
+        }
+        org.junit.Assert.assertTrue(texts.toString(), texts.any { "Missing it adds about 7.5 km" in it || "Missing it adds about 7.6 km" in it })
     }
 }

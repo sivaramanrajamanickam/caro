@@ -291,9 +291,40 @@ object RoadLevels {
         return t to u
     }
 
-    fun decide(route: MeasuredLine, atAlongM: Double, pieces: List<RoadPiece>,
+    /**
+     * A bridge only matters for "go up / stay low" if it is a grade separation between roads: it must pass over
+     * (or a tunnel under) another road it isn't joined to. A bridge over a river or a monsoon drain is just road
+     * at ground level for the driver, so it is treated as level 0.
+     */
+    fun onlyRoadStructures(pieces: List<RoadPiece>): List<RoadPiece> {
+        val ground = pieces.filter { it.level == 0 && it.crossable }
+        return pieces.map { pc ->
+            if (pc.level == 0) pc
+            else if (ground.any { g -> passesOver(pc.line, g.line) }) pc
+            else pc.copy(level = 0)
+        }
+    }
+
+    /** True if the two lines cross in the middle of segments (no shared end point = not joined there). */
+    private fun passesOver(a: List<LatLng>, b: List<LatLng>): Boolean {
+        if (a.size < 2 || b.size < 2) return false
+        val o = a.first()
+        val kx = Geo.EARTH_RADIUS_M * Math.PI / 180 * kotlin.math.cos(o.lat * Math.PI / 180); val ky = Geo.EARTH_RADIUS_M * Math.PI / 180
+        fun xy(p: LatLng) = (p.lon - o.lon) * kx to (p.lat - o.lat) * ky
+        for (i in 0 until a.size - 1) for (j in 0 until b.size - 1) {
+            val h = intersectT(xy(a[i]), xy(a[i + 1]), xy(b[j]), xy(b[j + 1])) ?: continue
+            val joined = Geo.distanceM(Geo.interpolate(a[i], a[i + 1], h.first), b[j]) < 2.0 || Geo.distanceM(Geo.interpolate(a[i], a[i + 1], h.first), b[j + 1]) < 2.0
+            if (joined) continue
+            val ang = Geo.angleDiff(Geo.bearingDeg(a[i], a[i + 1]), Geo.bearingDeg(b[j], b[j + 1]))
+            if (ang in 20.0..160.0) return true
+        }
+        return false
+    }
+
+    fun decide(route: MeasuredLine, atAlongM: Double, rawPieces: List<RoadPiece>,
                from: Double = 30.0, to: Double = 400.0, step: Double = 20.0): LevelHint? {
-        if (pieces.isEmpty()) return null
+        if (rawPieces.isEmpty()) return null
+        val pieces = onlyRoadStructures(rawPieces)
         var a = atAlongM + from
         while (a <= minOf(atAlongM + to, route.lengthM - 5)) {
             val p = route.pointAt(a)

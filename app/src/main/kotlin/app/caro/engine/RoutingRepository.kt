@@ -82,6 +82,10 @@ class RoutingRepository(
         list.associateWith { id -> (stats[id]?.let { SegmentHistory(id, it.map { r -> r.toBucket() }) }) to live[id] } to (live.size to shared)
     }
 
+    /** Driving distance from [from] (heading [bearing]) to [to], or null. Used for the cost of missing a turn. */
+    suspend fun distanceFrom(from: LatLng, bearing: Double?, to: LatLng): Double? =
+        runCatching { osrm.route(listOf(from, to), 0, emptySet(), bearing).minOfOrNull { it.distanceM } }.getOrNull()
+
     suspend fun plan(
         origin: LatLng,
         destination: LatLng,
