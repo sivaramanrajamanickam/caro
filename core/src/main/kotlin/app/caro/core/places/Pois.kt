@@ -14,7 +14,8 @@ enum class PoiCategory(val code: String, val label: String) {
     companion object { fun of(code: String) = entries.firstOrNull { it.code == code } }
 }
 
-data class Poi(val category: PoiCategory, val brand: String, val name: String, val position: LatLng)
+/** [brandName] is set for chains the monthly job found by itself (brand ids starting with "x"). */
+data class Poi(val category: PoiCategory, val brand: String, val name: String, val position: LatLng, val brandName: String = "")
 
 /**
  * A place found for the driver. [aheadM] is how far along the route it is (null when not on a route: then
@@ -29,7 +30,7 @@ object Pois {
         val cat = PoiCategory.of(f[0]) ?: return@mapNotNull null
         val lat = f[3].toDoubleOrNull() ?: return@mapNotNull null
         val lon = f[4].toDoubleOrNull() ?: return@mapNotNull null
-        Poi(cat, f[1], f[2], LatLng(lat, lon))
+        Poi(cat, f[1], f[2], LatLng(lat, lon), f.getOrNull(5).orEmpty())
     }.toList()
 
     /**

@@ -15,6 +15,7 @@ class PoiTests {
         fuel	petron	Petron Behind	2.99000	101.60000
         fuel		Far Away	3.03000	101.70000
         coffee	zus	ZUS Coffee	3.02000	101.60050
+        food	xnasikerabukakyah	Nasi Kerabu Kak Yah Kota Bharu	6.10000	102.20000	Nasi Kerabu Kak Yah
         broken line
     """.trimIndent()
     private val pois = Pois.parse(file)
@@ -22,8 +23,9 @@ class PoiTests {
     private val line = MeasuredLine(listOf(LatLng(3.0, 101.6), LatLng(3.1, 101.6)))
 
     @Test fun parsesTheFile() {
-        assertEquals(5, pois.size)
-        assertEquals(PoiCategory.COFFEE, pois.last().category)
+        assertEquals(6, pois.size)
+        assertEquals("Nasi Kerabu Kak Yah", pois.last().brandName)
+        assertEquals(PoiCategory.COFFEE, pois[4].category)
         assertEquals("", pois[3].brand)
     }
 

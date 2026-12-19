@@ -399,7 +399,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
     fun pickNearby(h: app.caro.core.places.PoiHit) {
         _nearby.value = null
-        val name = PoiLook.brandName(h.poi.brand)?.let { b -> if (h.poi.name.isBlank() || h.poi.name == b) b else h.poi.name } ?: h.poi.name.ifBlank { h.poi.category.label }
+        val name = (PoiLook.brandName(h.poi.brand) ?: h.poi.brandName.ifBlank { null })?.let { b -> if (h.poi.name.isBlank() || h.poi.name == b) b else h.poi.name } ?: h.poi.name.ifBlank { h.poi.category.label }
         if (drive.value.mode == DriveMode.NAVIGATING) {
             _toast.value = "Adding $name…"
             viewModelScope.launch { _toast.value = c.navigation.insertStop(h.poi.position, name) ?: "Stop added: $name. Then on to your destination." }

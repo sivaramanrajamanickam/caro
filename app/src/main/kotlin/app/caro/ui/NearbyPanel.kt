@@ -95,7 +95,10 @@ object PoiLook {
     )
 
     fun brandName(id: String): String? = brands[id]?.first
-    fun hex(c: PoiCategory, brand: String): String = brands[brand]?.second ?: categoryHex(c)
+    /** Known brands have their colour; chains found by the monthly job get a steady colour from their name. */
+    fun hex(c: PoiCategory, brand: String): String = brands[brand]?.second
+        ?: if (brand.startsWith("x")) AUTO[Math.floorMod(brand.hashCode(), AUTO.size)] else categoryHex(c)
+    private val AUTO = listOf("#C62828", "#AD1457", "#6A1B9A", "#283593", "#00695C", "#2E7D32", "#EF6C00", "#4E342E", "#37474F", "#D84315")
     fun color(c: PoiCategory, brand: String) = Color(android.graphics.Color.parseColor(hex(c, brand)))
 
     /** The map's icon for a category: the emoji, drawn into a bitmap (the coloured dot under it is a map layer). */
@@ -169,7 +172,7 @@ fun NearbyPanel(
                             PoiBadge(h.poi.category, h.poi.brand, 38)
                             Spacer(Modifier.width(10.dp))
                             Column(Modifier.weight(1f)) {
-                                val brand = PoiLook.brandName(h.poi.brand)
+                                val brand = PoiLook.brandName(h.poi.brand) ?: h.poi.brandName.ifBlank { null }
                                 Text(brand ?: h.poi.name.ifBlank { h.poi.category.label }, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold,
                                     maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 if (brand != null && h.poi.name.isNotBlank() && h.poi.name != brand)
