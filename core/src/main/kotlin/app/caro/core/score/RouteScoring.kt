@@ -68,6 +68,8 @@ data class RouteEvaluation(
     val reportNote: String? = null,
     /** Toll plazas on this route (from OpenStreetMap). */
     val tollPlazas: Int = 0,
+    /** Toll price for the chosen vehicle class, when the route's toll plazas are in the price list. */
+    val toll: TollPrice? = null,
 ) {
     val etaMs get() = departureMs + (predictedS * 1000).toLong()
 }

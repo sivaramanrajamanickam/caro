@@ -143,6 +143,16 @@ fun SettingsScreen(vm: MainViewModel, onBack: () -> Unit) {
             Toggle("Lane guidance (where the map has lane data)", s.alertLanes) { vm.setAlerts(s.alertBends, s.alertTraffic, it) }
             Toggle("After a trip, ask about flyovers the map may be missing (shows for up to a minute)", s.askStructures, vm::setAskStructures)
 
+            Section("Toll prices")
+            Text("Official LLM rates for PLUS, LPT1, LEKAS, SDE, SKVE and WCE, priced from where you enter to where you exit. " +
+                "Highways with a flat toll at each plaza (most Klang Valley ones) aren't in the official price list yet: routes there show \"+\".",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Row(Modifier.horizontalScroll(rememberScrollState()).padding(vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf(1 to "Car", 2 to "Van / small lorry", 3 to "Lorry 3+ axles", 4 to "Taxi", 5 to "Bus").forEach { (k, label) ->
+                    FilterChip(selected = s.tollClass == k, onClick = { vm.setTollClass(k) }, label = { Text(label, maxLines = 1) })
+                }
+            }
+
             Section("Privacy")
             Text("CARO stores your GPS trips on this phone to learn road travel times. Raw GPS points are deleted 7 days after a trip is processed. " +
                 "If sharing is on, only per-road-segment summaries (road id, time slot, travel time) are uploaded with a random ID, never your GPS trail, name or phone number. " +

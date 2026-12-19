@@ -87,6 +87,7 @@ class AppContainer(ctx: Context) {
     val routing = RoutingRepository(db, settings, osrm, weather, supabase, candidatesPerCheck).also {
         it.roadReports = roadReports
         it.offlineRouter = { offlineRouting.router() }
+        it.tollTable = { pois.tolls }
         it.isOnline = { network.online.value }
     }
 

@@ -273,7 +273,12 @@ fun RouteCard(i: Int, r: RankedRoute, selected: Boolean, onClick: () -> Unit, wh
                 r.labels.forEach { Tag(it, Color(0xFF1E9E5A)) }
                 Tag(confidenceLabel(e.confidence), when { e.confidence >= 0.6 -> Good; e.confidence >= 0.3 -> Warn; else -> Color(0xFF7A8AA6) })
                 TrafficBar(e)
-                if (e.tollPlazas > 0) Tag("${e.tollPlazas} toll plaza${if (e.tollPlazas > 1) "s" else ""}", Color(0xFF6D4C41))
+                val toll = e.toll
+                when {
+                    // Some plazas on the route aren't in the price list (open-system highways): show the known part with "+".
+                    toll != null -> Tag("Toll RM ${"%.2f".format(toll.rm)}" + (if (e.tollPlazas > toll.plazasPriced) "+" else ""), Color(0xFF6D4C41))
+                    e.tollPlazas > 0 -> Tag("${e.tollPlazas} toll plaza${if (e.tollPlazas > 1) "s" else ""}", Color(0xFF6D4C41))
+                }
                 app.caro.core.route.Bypass.on(e.route).firstOrNull()?.let { b ->
                     Tag((if (b.confirmed) "via " else "likely bypass: ") + b.name.take(28), Color(0xFF00796B))
                 }

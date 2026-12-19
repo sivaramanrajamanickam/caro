@@ -61,6 +61,9 @@ class RoutingRepository(
 
     private val sharedFetchedAt = HashMap<String, Long>()
 
+    /** Official toll prices; set by the app container. */
+    @Volatile var tollTable: (() -> app.caro.core.score.TollTable?)? = null
+
     /** On-phone router for when the server can't be reached; set by the app container. */
     @Volatile var offlineRouter: (() -> app.caro.core.route.OfflineRouter?)? = null
     /** Whether the phone looks online (validated network, servers answering). */
@@ -160,12 +163,15 @@ class RoutingRepository(
             runCatching { roadReports!!.reports(s, w, n, e) }.getOrDefault(emptyList()) to
                 (if (departureMs - System.currentTimeMillis() < 30 * 60_000L) runCatching { roadReports!!.hotspots(s, w, n, e) }.getOrDefault(emptyList()) else emptyList())
         }
+        val priceTable = tollTable?.invoke()
+        val tollClass = settings.current().tollClass
         val ranked = withContext(Dispatchers.Default) {
             val ev = RouteEvaluator(predictor)
             val w = ScoreWeights.of(mode, prefs)
             RouteRanker.rank(res.routes.map {
                 app.caro.core.score.ReportPenalty.apply(ev.evaluate(it, departureMs, System.currentTimeMillis(), wx?.condition ?: Condition.NORMAL, know, w, paceRatio), live, spots)
                     .let { e -> if (tolls.isEmpty()) e else e.copy(tollPlazas = app.caro.core.score.ReportPenalty.tollsOn(e.route.line, tolls).size) }
+                    .let { e -> priceTable?.let { t -> e.copy(toll = runCatching { app.caro.core.score.TollPricing.price(e.route.line, t, tollClass) }.getOrNull()) } ?: e }
             }, mode)
         }
         return PlanResult(ranked, wx, res.requests, res.rejected, counts.first, counts.second, System.currentTimeMillis() - t0, offline)

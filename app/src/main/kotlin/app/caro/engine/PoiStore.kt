@@ -24,6 +24,9 @@ class PoiStore(ctx: Context) {
     private val lock = Mutex()
     private val _all = MutableStateFlow<List<Poi>>(emptyList())
     val all: StateFlow<List<Poi>> = _all
+    private val tollFile = File(ctx.filesDir, "pois/tolls-my.json")
+    /** Official toll prices with the plazas on the map (same release, ~50 KB). */
+    @Volatile var tolls: app.caro.core.score.TollTable? = null; private set
 
     /** Loads the saved file, and fetches a new one when online and the saved one is missing or over 30 days old. */
     suspend fun refresh(online: Boolean) = lock.withLock {
@@ -31,6 +34,25 @@ class PoiStore(ctx: Context) {
             val stale = !file.exists() || System.currentTimeMillis() - file.lastModified() > 30L * 24 * 3_600_000
             if (online && stale) runCatching { download() }.onFailure { CrashLog.caught("places download", it) }
             if (_all.value.isEmpty() && file.exists()) _all.value = runCatching { Pois.parse(file.readText()) }.getOrDefault(emptyList())
+            val tollStale = !tollFile.exists() || System.currentTimeMillis() - tollFile.lastModified() > 30L * 24 * 3_600_000
+            if (online && tollStale) runCatching { downloadTolls() }.onFailure { CrashLog.caught("toll prices download", it) }
+            if (tolls == null && tollFile.exists()) tolls = runCatching { app.caro.core.score.TollTable.parse(tollFile.readText()) }.getOrNull()
+        }
+    }
+
+    private fun downloadTolls() {
+        val tmp = File(file.parentFile, "tolls.part")
+        try {
+            Http.client.newCall(Request.Builder().url("${OfflineRouting.BASE}/tolls-my.json.gz").build()).execute().use { r ->
+                if (!r.isSuccessful) throw java.io.IOException("HTTP ${r.code}")
+                GZIPInputStream(r.body!!.byteStream()).use { input -> tmp.outputStream().use { input.copyTo(it) } }
+            }
+            val t = app.caro.core.score.TollTable.parse(tmp.readText())
+            require(t.plazas.size > 20) { "toll file looks empty" }
+            if (!tmp.renameTo(tollFile)) { tollFile.delete(); tmp.renameTo(tollFile) }
+            tolls = t
+        } finally {
+            tmp.delete()
         }
     }
 

@@ -256,3 +256,8 @@ The app (optional, Settings) downloads it with WorkManager (Wi-Fi only by defaul
   80 km with a detour estimate; `Pois.near` is used when not on a route. The Nearby button (replaces "Stop"; its
   "Other" tile opens search) shows category tiles, then the list; picking one adds it as a stop. Map icons are our own
   (brand colour + category icon), not company logos.
+- **Toll prices:** `routing/build_tolls.py` (in `road-network.yml`) reads the MIT-licensed JSON of
+  github.com/mohdsyahid/kadar-tol-malaysia (built from the official LLM calculator; we never query LLM ourselves) and
+  places each plaza by matching names to OSM toll booths → `tolls-my.json.gz`. `core/score/TollPricing` finds the plazas
+  a route passes (booth within 40 m), and per highway prices each entry with the farthest exit that has a rate. Only
+  closed-system highways are in that dataset (PLUS, LPT1, LEKAS, SDE, SKVE, WCE); others show "RM x+".

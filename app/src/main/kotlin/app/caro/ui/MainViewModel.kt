@@ -353,6 +353,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _toast.value = "Thanks, CARO will use this for everyone"
     }
     fun skipStructureQuestions() = c.structures.skipAll()
+    fun setTollClass(v: Int) = viewModelScope.launch { c.settings.setTollClass(v) }
     fun setAskStructures(v: Boolean) = viewModelScope.launch { c.settings.setAskStructures(v); if (!v) c.structures.skipAll() }
 
     /** Sends last time's crash report to the shared database (kept for retry if offline). */
