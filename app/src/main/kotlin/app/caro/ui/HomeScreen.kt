@@ -1,5 +1,7 @@
 package app.caro.ui
 
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.EventNote
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -56,6 +58,7 @@ import app.caro.engine.DriveMode
 @Composable
 fun HomeScreen(vm: MainViewModel) {
     val settings by vm.settings.collectAsState()
+    val online by vm.c.network.online.collectAsState()
     val plan by vm.plan.collectAsState()
     val drive by vm.drive.collectAsState()
     val loc by vm.location.collectAsState()
@@ -122,7 +125,8 @@ fun HomeScreen(vm: MainViewModel) {
                 onToggleView = { viewMode = viewMode.next(); map?.follow(viewMode); following = true },
                 onRecenter = { map?.follow(viewMode); following = true },
                 onEnd = vm::endDrive, onAccept = { vm.c.navigation.acceptSuggestion() }, onDecline = { vm.c.navigation.declineSuggestion() },
-                inPip = inPip, onPip = (ctx as? app.caro.MainActivity)?.let { a -> { a.enterPip() } }, onReport = vm::beginReport, sos = { SosButton(vm) })
+                inPip = inPip, onPip = (ctx as? app.caro.MainActivity)?.let { a -> { a.enterPip() } }, onReport = vm::beginReport, sos = { SosButton(vm) },
+                online = online, onAddStop = vm::addStopWhileDriving)
             if (!inPip) Box(Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 120.dp).panelWidth()) { SosBanner(vm) }
             if (reportAt != null && !inPip) Box(Modifier.align(Alignment.BottomCenter).panelWidth().navigationBarsPadding()) {
                 ReportPanel(onPick = vm::sendReport, onClose = vm::cancelReport)
@@ -141,6 +145,20 @@ fun HomeScreen(vm: MainViewModel) {
                     IconButton(onClick = { vm.go(Screen.SETTINGS) }) { Icon(Icons.Filled.Settings, "Settings") }
                 }
             }
+            val trips by vm.trips.collectAsState()
+            var showTrips by remember { mutableStateOf(false) }
+            if (plan.stops.isEmpty() && trips.isNotEmpty()) Surface(shape = RoundedCornerShape(20.dp), shadowElevation = 3.dp,
+                modifier = Modifier.padding(top = 10.dp).clickable { showTrips = true }) {
+                Row(Modifier.padding(horizontal = 14.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Filled.EventNote, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp)); Spacer(Modifier.width(6.dp))
+                    Text("My trips (${trips.size})", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Medium)
+                    trips.firstOrNull { (it.leaveAtMs ?: 0) > System.currentTimeMillis() }?.let { t ->
+                        Text(" · next ${java.text.SimpleDateFormat("EEE h:mm a", java.util.Locale.ENGLISH).format(java.util.Date(t.leaveAtMs!!))}",
+                            style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
+            if (showTrips) TripsDialog(trips, onOpen = { showTrips = false; vm.openTrip(it) }, onDelete = vm::deleteTrip, onClose = { showTrips = false })
             if (plan.stops.isEmpty() && favorites.isNotEmpty()) LazyRow(Modifier.padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(horizontal = 2.dp)) {
                 items(favorites, key = { it.id }) { f ->
                     val pi = PlaceIcons.of(f.icon)
@@ -223,4 +241,31 @@ private fun StructureQuestionCard(vm: MainViewModel) {
             }
         }
     }
+}
+
+
+/** Saved trips: tap one to plan it from where you are now, then Start. */
+@Composable
+private fun TripsDialog(trips: List<app.caro.engine.TripPlan>, onOpen: (Long) -> Unit, onDelete: (Long) -> Unit, onClose: () -> Unit) {
+    androidx.compose.material3.AlertDialog(onDismissRequest = onClose,
+        title = { Text("My trips") },
+        text = {
+            androidx.compose.foundation.lazy.LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                items(trips, key = { it.id }) { t ->
+                    Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.surfaceVariant, modifier = Modifier.fillMaxWidth().clickable { onOpen(t.id) }) {
+                        Row(Modifier.padding(start = 12.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text(t.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                                Text(t.stops.joinToString(" → ") { it.name }, style = MaterialTheme.typography.labelSmall, maxLines = 2,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                t.leaveAtMs?.let { Text("Leave " + java.text.SimpleDateFormat("EEE d MMM, h:mm a", java.util.Locale.ENGLISH).format(java.util.Date(it)),
+                                    style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary) }
+                            }
+                            IconButton(onClick = { onDelete(t.id) }) { Icon(Icons.Filled.Delete, "Delete trip") }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { androidx.compose.material3.TextButton(onClick = onClose) { Text("Close") } })
 }

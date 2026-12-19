@@ -145,6 +145,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun choose(d: Destination) {
         viewModelScope.launch { c.db.places().addRecent(RecentPlace(name = d.name, address = d.address, lat = d.position.lat, lon = d.position.lon, usedMs = System.currentTimeMillis())) }
         _screen.value = Screen.HOME
+        if (addingStopDriving) {
+            addingStopDriving = false
+            _toast.value = "Adding ${d.name}…"
+            viewModelScope.launch { _toast.value = c.navigation.insertStop(d.position, d.name) ?: "Stop added: ${d.name}. Then on to your destination." }
+            return
+        }
         _plan.value = if (addingStop && _plan.value.stops.isNotEmpty()) _plan.value.copy(stops = _plan.value.stops + d, legs = emptyList(), legIndex = 0)
         else PlanUi(stops = listOf(d))
         addingStop = false
@@ -206,14 +212,46 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun clearPlan() { _plan.value = PlanUi() }
+    fun clearPlan() {
+        _plan.value = PlanUi()
+        if (drive.value.mode == DriveMode.IDLE) viewModelScope.launch { runCatching { c.offlineMaps.cleanUpAfterTrip() } }
+    }
 
     // ---------- routes ----------
 
     fun setMode(m: RouteMode) { viewModelScope.launch { c.settings.setMode(m); replan(m) } }
     fun setPrefs(p: PersonalPrefs) { viewModelScope.launch { c.settings.setPrefs(p); replan() } }
     fun setDeparture(ms: Long?) { _plan.update { it.copy(departureMs = ms) }; replan() }
-    fun select(i: Int) { _plan.update { p -> p.copy(selectedPerLeg = List(p.legs.size) { k -> if (k == p.legIndex) i else p.selectedPerLeg.getOrElse(k) { 0 } }) } }
+    fun select(i: Int) { _plan.update { p -> p.copy(selectedPerLeg = List(p.legs.size) { k -> if (k == p.legIndex) i else p.selectedPerLeg.getOrElse(k) { 0 } }) }; autoOfflineMap() }
+
+    /** Silent offline copy of the chosen route's map (nothing on screen; used by itself when the signal drops). */
+    private fun autoOfflineMap() {
+        if (!c.network.online.value) return
+        val geo = planGeometry(); if (geo.size >= 2) c.offlineMaps.auto(geo, c.server.tileStyleUrl)
+    }
+
+    // ---------- add a stop while driving ----------
+    private var addingStopDriving = false
+    fun addStopWhileDriving() { addingStopDriving = true; addingStop = false; _screen.value = Screen.SEARCH }
+
+    // ---------- trip planner: save a trip, start it later ----------
+    val trips = c.trips.all
+    fun saveTrip(name: String, leaveAtMs: Long?) {
+        val p = _plan.value; if (p.stops.isEmpty()) return
+        val here = _location.value?.position
+        c.trips.put(app.caro.engine.TripPlan(System.currentTimeMillis(), name.ifBlank { p.destination?.name ?: "Trip" },
+            p.stops.map { app.caro.engine.TripStop(it.name, it.address, it.position.lat, it.position.lon) }, p.keepOrder, p.lastIsFinal,
+            leaveAtMs, here?.lat, here?.lon))
+        _toast.value = if (leaveAtMs != null) "Trip saved. CARO will remind you 15 minutes before it's time to leave." else "Trip saved. Open it from My trips."
+    }
+    fun openTrip(id: Long) {
+        val t = c.trips.get(id) ?: return
+        _screen.value = Screen.HOME
+        _plan.value = PlanUi(stops = t.stops.map { Destination(it.name, it.address, LatLng(it.lat, it.lon)) }, keepOrder = t.keepOrder, lastIsFinal = t.lastIsFinal,
+            departureMs = t.leaveAtMs?.takeIf { it > System.currentTimeMillis() + 10 * 60_000L })
+        replan()
+    }
+    fun deleteTrip(id: Long) = c.trips.delete(id)
     fun selectLeg(i: Int) { _plan.update { it.copy(legIndex = i) } }
     fun addStop() { addingStop = true; _screen.value = Screen.SEARCH }
     fun removeStop(i: Int) { _plan.update { it.copy(stops = it.stops.filterIndexed { k, _ -> k != i }, legs = emptyList(), legIndex = 0) }; if (_plan.value.stops.isEmpty()) clearPlan() else replan() }
@@ -236,7 +274,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 c.routing.planTrip(origin, p.stops.map { it.position }, p.keepOrder, p.lastIsFinal, p.departureMs ?: System.currentTimeMillis(),
                     modeOverride ?: s.mode, s.prefs, if (s.shareAnonymous) driverHash(c.settings.ensureDriverId()) else null, s.calibration.ratio)
             }.onSuccess { (order, legs) -> _plan.update { it.copy(loading = false, order = order, legs = legs, legIndex = 0, selectedPerLeg = List(legs.size) { 0 },
-                error = if (legs.isEmpty() || legs.any { l -> l.ranked.isEmpty() }) "No route found for every stop" else null) } }
+                error = if (legs.isEmpty() || legs.any { l -> l.ranked.isEmpty() }) "No route found for every stop" else null) }; autoOfflineMap() }
                 .onFailure { e -> _plan.update { it.copy(loading = false, error = "Couldn't get routes: ${e.message?.take(60)}") } }
         }
     }
@@ -293,8 +331,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             var was = drive.value.mode
             drive.collect { d ->
                 if (was != DriveMode.IDLE && d.mode == DriveMode.IDLE) {
-                    val n = runCatching { c.offlineMaps.cleanUpAfterTrip() }.getOrDefault(0)
-                    if (n > 0) _toast.value = "Trip's offline map deleted to free space. Tick \"Keep\" next time to save it."
+                    runCatching { c.offlineMaps.cleanUpAfterTrip() }   // the trip's silent offline copy is removed quietly
                 }
                 was = d.mode
             }

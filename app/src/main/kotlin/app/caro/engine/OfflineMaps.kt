@@ -50,31 +50,56 @@ class OfflineMaps(ctx: Context) {
     fun estimateMb(route: List<LatLng>, radiusM: Double = RADIUS_M): Double =
         RouteCorridor.tileEstimate(RouteCorridor.boxes(simplify(route), radiusM), MIN_ZOOM.toInt(), maxZoomFor(route).toInt()) * 0.035
 
+    /**
+     * Silent copy of the map along a route (3 km each side), made in the background as soon as a route is chosen
+     * and again after a re-route. Nothing shows on screen; it's used automatically when the signal drops and
+     * deleted after the trip. A newer route replaces a download still running for an older one.
+     */
+    fun auto(route: List<LatLng>, styleUrl: String) = main.post {
+        if (route.size < 2) return@post
+        val r = running
+        if (r != null) {
+            if (!autoRunning) return@post   // a download the user asked for: leave it
+            r.setDownloadState(OfflineRegion.STATE_INACTIVE); r.setObserver(null); running = null
+            r.delete(object : OfflineRegion.OfflineRegionDeleteCallback { override fun onDelete() {}; override fun onError(error: String) {} })
+        }
+        autoRunning = true
+        start(route, "Route (automatic)", styleUrl, false, AUTO_RADIUS_M, silent = true)
+    }
+    @Volatile private var autoRunning = false
+
     fun download(route: List<LatLng>, name: String, styleUrl: String, keep: Boolean = false) = main.post {
         if (_state.value is OfflineDownload.Running) return@post
-        val boxes = RouteCorridor.boxes(simplify(route), RADIUS_M)
-        if (boxes.isEmpty()) { _state.value = OfflineDownload.Failed("No route to save"); return@post }
+        autoRunning = false
+        start(route, name, styleUrl, keep, RADIUS_M, silent = false)
+    }
+
+    private fun start(route: List<LatLng>, name: String, styleUrl: String, keep: Boolean, radiusM: Double, silent: Boolean) {
+        val boxes = RouteCorridor.boxes(simplify(route), radiusM)
+        if (boxes.isEmpty()) { if (!silent) _state.value = OfflineDownload.Failed("No route to save"); return }
         val geometry = MultiPolygon.fromLngLats(boxes.map { b -> listOf(b.ring().map { Point.fromLngLat(it.lon, it.lat) }) })
         val pixelRatio = app.resources.displayMetrics.density
         val def = OfflineGeometryRegionDefinition(styleUrl, geometry, MIN_ZOOM, maxZoomFor(route), pixelRatio)
         val meta = json.encodeToString(Meta.serializer(), Meta(name, System.currentTimeMillis(), keep)).toByteArray()
-        _state.value = OfflineDownload.Running(name, 0, 0.0)
+        if (!silent) _state.value = OfflineDownload.Running(name, 0, 0.0)
         runCatching {
             manager.createOfflineRegion(def, meta, object : OfflineManager.CreateOfflineRegionCallback {
-                override fun onCreate(offlineRegion: OfflineRegion) { start(offlineRegion, name, keep) }
-                override fun onError(error: String) { _state.value = OfflineDownload.Failed("Couldn't start the download: $error") }
+                override fun onCreate(offlineRegion: OfflineRegion) { observe(offlineRegion, name, keep, silent) }
+                override fun onError(error: String) { if (!silent) _state.value = OfflineDownload.Failed("Couldn't start the download: $error") }
             })
-        }.onFailure { _state.value = OfflineDownload.Failed("Couldn't start the download: ${it.message}") }
+        }.onFailure { if (!silent) _state.value = OfflineDownload.Failed("Couldn't start the download: ${it.message}") }
     }
 
-    private fun start(region: OfflineRegion, name: String, keep: Boolean) {
+    private fun observe(region: OfflineRegion, name: String, keep: Boolean, silent: Boolean) {
         running = region
         region.setObserver(object : OfflineRegion.OfflineRegionObserver {
             override fun onStatusChanged(status: OfflineRegionStatus) {
                 val mb = status.completedResourceSize / 1_048_576.0
                 if (status.isComplete) {
                     region.setDownloadState(OfflineRegion.STATE_INACTIVE); region.setObserver(null); running = null
-                    _state.value = OfflineDownload.Done(region.id, name, mb, keep)
+                    if (silent) autoRunning = false else _state.value = OfflineDownload.Done(region.id, name, mb, keep)
+                } else if (silent) {
+                    // quiet: no progress on screen
                 } else if (status.requiredResourceCount > 0) {
                     val pct = (100.0 * status.completedResourceCount / status.requiredResourceCount).toInt().coerceIn(0, 99)
                     _state.value = OfflineDownload.Running(name, pct, mb)
@@ -84,7 +109,7 @@ class OfflineMaps(ctx: Context) {
             override fun onError(error: OfflineRegionError) {}
             override fun mapboxTileCountLimitExceeded(limit: Long) {
                 region.setDownloadState(OfflineRegion.STATE_INACTIVE); running = null
-                _state.value = OfflineDownload.Failed("This trip is too long to save in one go (over $limit map tiles).")
+                if (!silent) _state.value = OfflineDownload.Failed("This trip is too long to save in one go (over $limit map tiles).")
             }
         })
         region.setDownloadState(OfflineRegion.STATE_ACTIVE)
@@ -167,6 +192,7 @@ class OfflineMaps(ctx: Context) {
 
     companion object {
         const val RADIUS_M = 5_000.0
+        const val AUTO_RADIUS_M = 3_000.0
         const val MIN_ZOOM = 6.0
         const val MAX_TILES = 30_000L
         /** OpenFreeMap tiles stop at zoom 14 (the map zooms in further from them), so 14 is full detail. */

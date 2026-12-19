@@ -106,6 +106,8 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleIntent(i: android.content.Intent?) {
+        // "Time to leave" reminder tapped: open that saved trip, planned from here.
+        i?.getLongExtra(app.caro.engine.TripPlans.EXTRA_TRIP, -1L)?.takeIf { it > 0 }?.let { id -> vm.openTrip(id); i.removeExtra(app.caro.engine.TripPlans.EXTRA_TRIP) }
         val text = when (i?.action) {
             android.content.Intent.ACTION_SEND -> listOfNotNull(i.getStringExtra(android.content.Intent.EXTRA_SUBJECT), i.getStringExtra(android.content.Intent.EXTRA_TEXT)).joinToString("\n")
             android.content.Intent.ACTION_VIEW -> i.dataString

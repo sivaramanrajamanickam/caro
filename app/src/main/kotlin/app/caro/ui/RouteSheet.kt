@@ -1,5 +1,7 @@
 package app.caro.ui
 
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material.icons.filled.BookmarkAdd
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Checkbox
 import androidx.compose.material.icons.filled.CloudDone
@@ -159,7 +161,6 @@ fun RouteSheet(vm: MainViewModel, plan: PlanUi, mode: RouteMode, prefs: Personal
                     }, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(8.dp))
                 }
             }
-            if (ranked.isNotEmpty() && !plan.loading) OfflineMapRow(vm)
             Button(onClick = vm::startNavigation, enabled = ranked.isNotEmpty() && !plan.loading,
                 modifier = Modifier.fillMaxWidth().padding(16.dp).height(54.dp), shape = RoundedCornerShape(16.dp)) {
                 Icon(Icons.Filled.Navigation, null); Spacer(Modifier.width(8.dp))
@@ -203,7 +204,12 @@ private fun StopsPanel(vm: MainViewModel, plan: PlanUi) {
                 }
             }
         }
-        TextButton(onClick = vm::addStop) { Icon(Icons.Filled.AddLocationAlt, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Add stop") }
+        var saving by remember { mutableStateOf(false) }
+        Row {
+            TextButton(onClick = vm::addStop) { Icon(Icons.Filled.AddLocationAlt, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Add stop") }
+            TextButton(onClick = { saving = true }) { Icon(Icons.Filled.BookmarkAdd, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Save trip for later") }
+        }
+        if (saving) SaveTripDialog(plan.destination?.name ?: "Trip", onSave = { n, at -> vm.saveTrip(n, at); saving = false }, onDismiss = { saving = false })
     }
 }
 
@@ -385,4 +391,38 @@ private fun OfflineMapRow(vm: MainViewModel) {
             }
         }
     }
+}
+
+
+/** Name the trip and (optionally) pick when to leave: CARO reminds you 15 minutes before, with the drive time. */
+@Composable
+private fun SaveTripDialog(defaultName: String, onSave: (String, Long?) -> Unit, onDismiss: () -> Unit) {
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    var name by remember { mutableStateOf(defaultName) }
+    var leaveAt by remember { mutableStateOf<Long?>(null) }
+    fun pick() {
+        val cal = java.util.Calendar.getInstance().apply { leaveAt?.let { timeInMillis = it } }
+        android.app.DatePickerDialog(ctx, { _, y, m, d ->
+            android.app.TimePickerDialog(ctx, { _, h, min ->
+                leaveAt = java.util.Calendar.getInstance().apply { set(y, m, d, h, min, 0); set(java.util.Calendar.MILLISECOND, 0) }.timeInMillis
+            }, cal.get(java.util.Calendar.HOUR_OF_DAY), cal.get(java.util.Calendar.MINUTE), false).show()
+        }, cal.get(java.util.Calendar.YEAR), cal.get(java.util.Calendar.MONTH), cal.get(java.util.Calendar.DAY_OF_MONTH)).show()
+    }
+    androidx.compose.material3.AlertDialog(onDismissRequest = onDismiss,
+        title = { Text("Save trip for later") },
+        text = {
+            Column {
+                androidx.compose.material3.OutlinedTextField(name, { name = it }, label = { Text("Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                Spacer(Modifier.height(10.dp))
+                OutlinedButton(onClick = ::pick, modifier = Modifier.fillMaxWidth()) {
+                    Icon(Icons.Filled.Schedule, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp))
+                    Text(leaveAt?.let { "Leave " + java.text.SimpleDateFormat("EEE d MMM, h:mm a", java.util.Locale.ENGLISH).format(java.util.Date(it)) } ?: "Set a time to leave (optional)")
+                }
+                if (leaveAt != null) TextButton(onClick = { leaveAt = null }) { Text("No reminder") }
+                Text("Saved on this phone. Open it any time from My trips on the main screen.", style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 6.dp))
+            }
+        },
+        confirmButton = { Button(onClick = { onSave(name, leaveAt) }) { Text("Save") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } })
 }

@@ -1,5 +1,8 @@
 package app.caro.ui
 
+import androidx.compose.material.icons.filled.AddLocationAlt
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.getValue
 import androidx.compose.animation.AnimatedVisibility
@@ -109,7 +112,8 @@ private fun LaneRow(lanes: List<Lane>) {
 
 @Composable
 fun NavOverlay(d: DriveUi, following: Boolean, viewMode: ViewMode, onToggleView: () -> Unit, onRecenter: () -> Unit, onEnd: () -> Unit, onAccept: () -> Unit, onDecline: () -> Unit,
-               inPip: Boolean = false, onPip: (() -> Unit)? = null, onReport: (() -> Unit)? = null, sos: (@Composable () -> Unit)? = null) {
+               inPip: Boolean = false, onPip: (() -> Unit)? = null, onReport: (() -> Unit)? = null, sos: (@Composable () -> Unit)? = null,
+               online: Boolean = true, onAddStop: (() -> Unit)? = null) {
     if (inPip) { PipOverlay(d); return }
     androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxSize()) {
         // Sideways: keep the instruction card on the left so the road ahead stays visible.
@@ -197,6 +201,8 @@ fun NavOverlay(d: DriveUi, following: Boolean, viewMode: ViewMode, onToggleView:
                 sos?.invoke()
                 // Report (accident, jam, police...): first of two taps.
                 if (onReport != null) MapButton(Icons.Filled.Campaign, "Report", "Report something on the road", onReport, tint = Color(0xFFE5462E))
+                // Add a stop on the way (petrol, food, pick-up): CARO routes there first, then on to the destination.
+                if (onAddStop != null && d.mode == DriveMode.NAVIGATING) MapButton(Icons.Filled.AddLocationAlt, "Stop", "Add a stop on the way", onAddStop)
                 // Small floating window, so you can use WhatsApp/music and still see the next turn.
                 if (onPip != null) MapButton(Icons.Filled.PictureInPictureAlt, "Mini", "Small floating window", onPip)
                 if (!following) MapButton(Icons.Filled.MyLocation, "Centre", "Re-centre on the car", onRecenter)
@@ -211,7 +217,13 @@ fun NavOverlay(d: DriveUi, following: Boolean, viewMode: ViewMode, onToggleView:
                             if (d.mode == DriveMode.NAVIGATING) {
                                 val nav = d.nav
                                 val remaining = nav?.remainingS ?: d.route?.predictedS ?: 0.0
-                                Text(mins(remaining), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, color = Good)
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(mins(remaining), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, color = Good)
+                                    Spacer(Modifier.width(10.dp))
+                                    // Green: online. Red: no internet, the map and guidance run from the route's saved copy.
+                                    Box(Modifier.size(10.dp).clip(CircleShape).background(if (online) Color(0xFF2E9E5B) else Color(0xFFE53935))
+                                        .semantics { contentDescription = if (online) "Online" else "Offline, using the saved map" })
+                                }
                                 Text("${clock(System.currentTimeMillis() + (remaining * 1000).toLong())} · ${"%.1f".format((nav?.remainingM ?: d.route?.route?.distanceM ?: 0.0) / 1000)} km" +
                                     (if (d.stopsLeft > 0) " · ${d.stopsLeft} more stop${if (d.stopsLeft > 1) "s" else ""}" else ""),
                                     style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)

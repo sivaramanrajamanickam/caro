@@ -363,7 +363,7 @@ class AlertPlanner(private val route: CandidateRoute, private val evaluation: Ro
             val prepare = maxOf(300.0, v * 18); val last = maxOf(100.0, v * 6)
             val key = "${sp.distanceAlongM.toInt()}"
             if (levelHints[sp.distanceAlongM.toInt()] != null) continue   // the flyover hint below says it better
-            if (d in (prepare * 0.6)..prepare) fire(out, "split$key", AlertKind.LANE, "Road splits ahead (flyover or slip road): keep ${sp.keepSide} to stay on route")
+            if (d in (prepare * 0.6)..prepare) fire(out, "split$key", AlertKind.LANE, "Road splits ahead: keep ${sp.keepSide} to stay on route")
             else if (d in (last * 0.4)..last) fire(out, "splitnow$key", AlertKind.LANE, "Keep ${sp.keepSide}", urgent = true)
         }
         // Flyover / underpass: say plainly whether to go up, stay low, or take the underpass.

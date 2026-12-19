@@ -123,6 +123,39 @@ class NavigationController(
     private var currentMode: RouteMode = RouteMode.FASTEST
     private var currentWeather: String? = null
 
+    /** Called with each route that becomes active (for the silent offline map copy). */
+    @Volatile var onRouteActive: ((RouteEvaluation) -> Unit)? = null
+    /** Server request succeeded / failed (for the online dot: a weak signal that fails counts as offline). */
+    @Volatile var onServerResult: ((Boolean) -> Unit)? = null
+
+    /**
+     * Adds a stop on the way while driving: route from here to the stop now, then from the stop on to where you
+     * were going (and any later stops stay as they were). Returns an error message, or null when done.
+     */
+    suspend fun insertStop(stop: LatLng, name: String): String? {
+        val fix = _ui.value.lastFix ?: return "Waiting for GPS"
+        val dest = destination ?: return "Not navigating"
+        val destName = _ui.value.destinationName ?: "your destination"
+        val s = settings.current()
+        val hash = driverHash(settings.ensureDriverId())
+        return try {
+            val toStop = routing.plan(fix.position, stop, System.currentTimeMillis(), s.mode, s.prefs, hash, s.calibration.ratio, 3,
+                startBearing = fix.bearingDeg?.takeIf { (fix.speedMps ?: 0.0) > 3.0 })
+            val a = toStop.ranked.firstOrNull() ?: return "No route to that stop"
+            val onward = routing.plan(stop, dest, a.evaluation.etaMs + 5 * 60_000L, s.mode, s.prefs, hash, s.calibration.ratio, 3)
+            val b = onward.ranked.firstOrNull() ?: return "No route from that stop"
+            onServerResult?.invoke(true)
+            pendingLegs.addFirst(Leg(b, onward.ranked, dest, destName))
+            closeJourney()
+            beginLeg(Leg(a, toStop.ranked, stop, name), first = false)
+            null
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e
+        } catch (e: Exception) {
+            if (e is java.io.IOException) onServerResult?.invoke(false)
+            "Couldn't add the stop (${if (e is java.io.IOException) "no internet" else e.javaClass.simpleName})"
+        }
+    }
+
     /** Starts guidance for one or more legs (multi-stop trips run leg by leg). */
     fun startNavigation(legs: List<Leg>, mode: RouteMode, weather: String?) {
         if (legs.isEmpty()) return
@@ -231,6 +264,7 @@ class NavigationController(
         CrashLog.note("route active: ${(e.route.distanceM / 1000).toInt()} km, ${e.route.maneuvers.size} turns, ${e.route.splits.size} splits")
         tracker = RouteTracker(e.route, e); planner = AlertPlanner(e.route, e); scheduler = RecheckScheduler(e.route)
         guesses.clear(); wrongLevelSaid.clear()
+        runCatching { onRouteActive?.invoke(e) }
         runCatching { barometer.start() }
         heights = app.caro.core.nav.HeightProfile(runCatching { barometer.available }.getOrDefault(false))
         watchReports(e)
@@ -364,6 +398,7 @@ class NavigationController(
                 val wanted = if (lowRam) 3 else routing.candidatesPerCheck
                 val plan = routing.plan(fix.position, dest, System.currentTimeMillis(), s.mode, s.prefs, driverHash(settings.ensureDriverId()), s.calibration.ratio, wanted,
                     startBearing = fix.bearingDeg?.takeIf { (fix.speedMps ?: 0.0) > 3.0 })
+                onServerResult?.invoke(true)
                 val best = plan.ranked.firstOrNull() ?: return@launch
                 val now = java.time.LocalTime.now().withNano(0).withSecond(0)
                 CrashLog.note("route check got ${plan.ranked.size} candidates")
@@ -391,6 +426,7 @@ class NavigationController(
                 CrashLog.caught("recheck", e)
                 if (e is OutOfMemoryError) System.gc()
                 val offline = e is java.io.IOException
+                if (offline) onServerResult?.invoke(false)
                 _ui.update { it.copy(lastCheckSummary = if (offline) "No internet: can't re-route right now, keep following the map" else "Route check failed (${e.javaClass.simpleName}); keeping current route") }
             } finally {
                 _ui.update { it.copy(rechecking = false) }

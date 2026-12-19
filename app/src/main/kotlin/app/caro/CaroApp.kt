@@ -38,6 +38,8 @@ class AppContainer(ctx: Context) {
     val supabase = SupabaseClient { server }
     val places = app.caro.engine.OfflinePlaces(ctx)
     val offlineMaps = app.caro.engine.OfflineMaps(ctx)
+    val network = app.caro.engine.NetworkMonitor(ctx)
+    val trips = app.caro.engine.TripPlans(ctx)
 
     val nominatim = app.caro.net.NominatimClient()
 
@@ -84,7 +86,12 @@ class AppContainer(ctx: Context) {
     val learning = LearningRepository(db, settings, osrm, supabase, routing)
     val speaker by lazy { Speaker(ctx) }
     val structures = app.caro.engine.Structures(ctx, supabase)
-    val navigation by lazy { NavigationController(ctx, db, settings, routing, speaker).also { it.structures = structures; it.roadReports = roadReports } }
+    val navigation by lazy { NavigationController(ctx, db, settings, routing, speaker).also {
+        it.structures = structures; it.roadReports = roadReports
+        // Every route that becomes active (start, re-route) gets a silent offline copy of the map around it.
+        it.onRouteActive = { e -> if (network.online.value) offlineMaps.auto(e.route.geometry, server.tileStyleUrl) }
+        it.onServerResult = network::reportRequest
+    } }
 }
 
 class CaroApp : Application() {
