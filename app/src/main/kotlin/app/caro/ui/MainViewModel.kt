@@ -224,10 +224,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun setDeparture(ms: Long?) { _plan.update { it.copy(departureMs = ms) }; replan() }
     fun select(i: Int) { _plan.update { p -> p.copy(selectedPerLeg = List(p.legs.size) { k -> if (k == p.legIndex) i else p.selectedPerLeg.getOrElse(k) { 0 } }) }; autoOfflineMap() }
 
+    fun roadNetworkMb(): Double = c.offlineRouting.sizeBytes() / 1_048_576.0
+    fun clearRoadNetwork() = c.offlineRouting.clear()
+
     /** Silent offline copy of the chosen route's map (nothing on screen; used by itself when the signal drops). */
     private fun autoOfflineMap() {
-        if (!c.network.online.value) return
-        val geo = planGeometry(); if (geo.size >= 2) c.offlineMaps.auto(geo, c.server.tileStyleUrl)
+        val geo = planGeometry(); if (geo.size < 2) return
+        c.prepareOfflineRouting(geo)
+        if (c.network.online.value) c.offlineMaps.auto(geo, c.server.tileStyleUrl)
     }
 
     // ---------- add a stop while driving ----------

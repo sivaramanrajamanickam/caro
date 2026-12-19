@@ -227,3 +227,18 @@ The app (optional, Settings) downloads it with WorkManager (Wi-Fi only by defaul
 - **Offline maps are automatic and hidden:** when a route is chosen (and after every re-route) `OfflineMaps.auto` quietly saves the map 3 km either side; no row, no progress, no toasts. `NetworkMonitor` (validated internet, or 3 failed server requests in a row = weak signal) switches MapLibre to offline instantly (`MapLibre.setConnected`) and back when online. A small green/red dot next to the time left shows which. Guidance keeps running from the route already loaded; only re-routing needs internet. Copies are deleted after the trip (or when a plan is closed); maps saved by hand in Settings stay.
 - **Add a stop while driving:** "Stop" button on the driving screen -> search -> CARO routes there now, then on to the destination (later stops unchanged).
 - **Trip planner:** "Save trip for later" on the route sheet (name + optional leave time). "My trips" on the main screen opens a saved trip, planned from where you are. With a leave time, a notification 15 min before says the drive time (estimated from where you planned it) and opens the trip.
+
+## Landscape layout, frozen car, offline re-routing (Dec 2026)
+
+- **Frozen car:** after a GPS gap the plausibility gate compared every new fix with a stale last-good fix and rejected
+  them all. RouteTracker now resyncs after 2 consistent rejected fixes or 20 s without a good fix. Flyover inference
+  runs off the main thread (one job at a time).
+- **Landscape:** buttons sit in a column on the right, the trip bar bottom-left under the instruction card, and the
+  map camera is padded so the car sits in the free part of the screen.
+- **Offline re-routing:** `routing/build_graph.py` (monthly, `road-network.yml`) cuts the car roads into 0.2-degree
+  tiles (junction graph, one-way aware, speeds from class/maxspeed, OSM node ids) on the `roadnet-latest` release.
+  `engine/OfflineRouting` downloads the tiles 10 km around each route while online (resumes when the signal returns),
+  joins them (`RoadGraph.merge`) and `core/route/OfflineRouter` (A*, 2 penalty-based alternatives, server-shaped
+  CandidateRoutes with the same segment ids) answers when the server can't be reached. Ranking uses learned history;
+  no live traffic, weather or reports offline. Not modelled: turn bans, traffic-light delays, roundabout exits.
+- **Map resume:** `OfflineMaps.resume()` continues an unfinished route map at app start and when the signal returns.

@@ -64,7 +64,7 @@ class OfflineMaps(ctx: Context) {
             r.delete(object : OfflineRegion.OfflineRegionDeleteCallback { override fun onDelete() {}; override fun onError(error: String) {} })
         }
         autoRunning = true
-        start(route, "Route (automatic)", styleUrl, false, AUTO_RADIUS_M, silent = true)
+        start(route, AUTO_NAME, styleUrl, false, AUTO_RADIUS_M, silent = true)
     }
     @Volatile private var autoRunning = false
 
@@ -113,6 +113,23 @@ class OfflineMaps(ctx: Context) {
             }
         })
         region.setDownloadState(OfflineRegion.STATE_ACTIVE)
+    }
+
+    /**
+     * Picks up a route map that didn't finish (the app was closed, or the phone lost signal for a long time).
+     * Called when the app starts and whenever the internet comes back. MapLibre keeps the tiles already saved,
+     * so it only fetches what is missing.
+     */
+    suspend fun resume() {
+        if (running != null) return
+        val unfinished = regions().firstOrNull { r -> status(r)?.isComplete == false } ?: return
+        val m = meta(unfinished)
+        main.post {
+            if (running != null) return@post
+            val silent = m.name == AUTO_NAME
+            if (silent) autoRunning = true
+            observe(unfinished, m.name, m.keep, silent)
+        }
     }
 
     fun cancel() = main.post {
@@ -193,6 +210,7 @@ class OfflineMaps(ctx: Context) {
     companion object {
         const val RADIUS_M = 5_000.0
         const val AUTO_RADIUS_M = 3_000.0
+        const val AUTO_NAME = "Route (automatic)"
         const val MIN_ZOOM = 6.0
         const val MAX_TILES = 30_000L
         /** OpenFreeMap tiles stop at zoom 14 (the map zooms in further from them), so 14 is full detail. */

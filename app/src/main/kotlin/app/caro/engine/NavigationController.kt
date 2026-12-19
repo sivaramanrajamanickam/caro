@@ -112,7 +112,7 @@ class NavigationController(
     /** Drivers' flyover answers (shared + your own) and the after-trip questions. */
     @Volatile var structures: Structures? = null
     /** Suspected (unmapped) structures on the current route: along-distance -> spot, guess, road. */
-    private val guesses = HashMap<Double, Triple<app.caro.core.nav.Spot, app.caro.core.nav.LevelHint, String>>()
+    private val guesses = java.util.concurrent.ConcurrentHashMap<Double, Triple<app.caro.core.nav.Spot, app.caro.core.nav.LevelHint, String>>()
 
     @Volatile var levelProbe: ((Double, Double, Double, Double) -> List<app.caro.core.nav.RoadPiece>)? = null
     private var lastPos: LatLng? = null
@@ -298,14 +298,25 @@ class NavigationController(
         }
     }
 
+    private var levelJob: kotlinx.coroutines.Job? = null
+
+    /**
+     * Flyover checks for the junctions ahead. Reading the map tiles has to happen on the main thread, but the
+     * shape/probability work runs in the background, one at a time, so it can never freeze the map or the car.
+     */
     private fun probeLevels(alongM: Double, nowMs: Long) {
         val p = planner ?: return
+        if (levelJob?.isActive == true) return
         val probe = levelProbe
         val records = structures?.records().orEmpty()
-        for (at in p.levelChecksDue(alongM, nowMs).take(2)) {
+        val due = p.levelChecksDue(alongM, nowMs).take(1)
+        if (due.isEmpty()) return
+        val work = due.map { at ->
             val box = p.levelArea(at)
-            val pieces = if (probe == null) emptyList() else runCatching { probe(box.south, box.west, box.north, box.east) }.getOrDefault(emptyList())
-            val call = p.checkLevel(at, pieces, nowMs, records)
+            at to (if (probe == null) emptyList() else runCatching { probe(box.south, box.west, box.north, box.east) }.getOrDefault(emptyList()))
+        }
+        levelJob = scope.launch(Dispatchers.Default) { for ((at, pieces) in work) {
+            val call = runCatching { p.checkLevel(at, pieces, nowMs, records) }.getOrNull()
             if (call?.source == app.caro.core.nav.LevelSource.GUESS) {
                 val spot = p.spotAt(at); val road = _ui.value.nav?.currentRoad.orEmpty()
                 guesses[at] = Triple(spot, call.hint, road)
@@ -316,7 +327,7 @@ class NavigationController(
                     if (s.shareAnonymous && s.consentGiven) runCatching { structures?.reportFlag(driverHash(settings.ensureDriverId()), spot, call.hint.name, road.ifBlank { null }) }
                 }
             }
-        }
+        } }
     }
 
     /** Once the car is well past a guessed flyover and still on the route, queue the optional after-trip question. */
@@ -398,14 +409,15 @@ class NavigationController(
                 val wanted = if (lowRam) 3 else routing.candidatesPerCheck
                 val plan = routing.plan(fix.position, dest, System.currentTimeMillis(), s.mode, s.prefs, driverHash(settings.ensureDriverId()), s.calibration.ratio, wanted,
                     startBearing = fix.bearingDeg?.takeIf { (fix.speedMps ?: 0.0) > 3.0 })
-                onServerResult?.invoke(true)
+                if (!plan.offline) onServerResult?.invoke(true)
                 val best = plan.ranked.firstOrNull() ?: return@launch
+                val how = if (plan.offline) " (offline, on the phone)" else ""
                 val now = java.time.LocalTime.now().withNano(0).withSecond(0)
                 CrashLog.note("route check got ${plan.ranked.size} candidates")
                 if (forced) {
                     activate(best.evaluation)
                     _ui.update { it.copy(route = best.evaluation, reroutes = it.reroutes + 1, suggestion = null,
-                        lastCheckSummary = "Re-routed at $now: compared ${plan.ranked.size} routes") }
+                        lastCheckSummary = "Re-routed at $now: compared ${plan.ranked.size} routes$how") }
                     speak(Alert("rerouted${fix.timeMs}", AlertKind.REROUTE, "New route${best.evaluation.route.mainRoads(1).firstOrNull()?.let { " via $it" } ?: ""}. " +
                         "${(best.evaluation.predictedS / 60).toInt().coerceAtLeast(1)} minutes to go."))
                 } else {
@@ -417,7 +429,7 @@ class NavigationController(
                     val curSd = _ui.value.route?.let { r -> app.caro.core.score.Odds.sdOf(r.p10S, r.p90S) * (current / maxOf(1.0, r.predictedS)).coerceIn(0.0, 1.0) }
                     val sug = alt?.let { stability.consider(System.currentTimeMillis(), current, it.evaluation, div, curSd) }
                     _ui.update { it.copy(suggestion = sug ?: it.suggestion,
-                        lastCheckSummary = "Checked ${plan.ranked.size} routes at $now: " + if (sug != null) "a faster one is available" else "current route is still best") }
+                        lastCheckSummary = "Checked ${plan.ranked.size} routes at $now$how: " + if (sug != null) "a faster one is available" else "current route is still best") }
                     if (sug != null) speak(Alert("sug${fix.timeMs}", AlertKind.REROUTE, "Faster route found. ${sug.reason}."))
                 }
             } catch (e: kotlinx.coroutines.CancellationException) { throw e
@@ -427,7 +439,7 @@ class NavigationController(
                 if (e is OutOfMemoryError) System.gc()
                 val offline = e is java.io.IOException
                 if (offline) onServerResult?.invoke(false)
-                _ui.update { it.copy(lastCheckSummary = if (offline) "No internet: can't re-route right now, keep following the map" else "Route check failed (${e.javaClass.simpleName}); keeping current route") }
+                _ui.update { it.copy(lastCheckSummary = if (offline) "No internet and no saved road network here: keep following the map" else "Route check failed (${e.javaClass.simpleName}); keeping current route") }
             } finally {
                 _ui.update { it.copy(rechecking = false) }
             }

@@ -47,6 +47,9 @@ class RouteTracker(val route: CandidateRoute, private val evaluation: RouteEvalu
     private var lastSpeed = 0.0
     private var lastFixMs = 0L
     private var lastGood: LatLng? = null
+    private var lastGoodMs = 0L
+    private var lastRejected: Fix? = null
+    private var rejectStreak = 0
     private var offStreak = ArrayList<Pair<Long, Double>>()   // (time, offset) of consecutive off-route fixes
     private var confirmedOff = false
     /** Fixes ignored as physically impossible (for diagnostics / tests). */
@@ -68,7 +71,19 @@ class RouteTracker(val route: CandidateRoute, private val evaluation: RouteEvalu
         val speedNow = fix.speedMps ?: lastSpeed
         val maxMoveM = (maxOf(lastSpeed, speedNow) + 4.0) * dt * 1.5 + minOf(fix.accuracyM, 30.0) + 10.0
         val jumpM = lastGood?.let { Geo.distanceM(it, fix.position) } ?: 0.0
-        val plausible = fix.accuracyM <= 60.0 && (lastGood == null || jumpM <= maxMoveM)
+        var plausible = fix.accuracyM <= 60.0 && (lastGood == null || jumpM <= maxMoveM)
+        // Never stay frozen: after a GPS gap (tunnel, phone busy, app in background) the car really is far from the
+        // last good fix, so every new fix looks like a "jump". If good fixes agree with each other for a few seconds,
+        // trust them and pick the car up where it really is.
+        var resync = false
+        if (!plausible && fix.accuracyM <= 40.0) {
+            val prev = lastRejected
+            val consistent = prev != null && fix.timeMs > prev.timeMs &&
+                Geo.distanceM(prev.position, fix.position) <= (maxOf(prev.speedMps ?: 0.0, speedNow) + 6.0) * ((fix.timeMs - prev.timeMs) / 1000.0).coerceIn(0.5, 10.0) * 1.5 + 25.0
+            rejectStreak = if (consistent) rejectStreak + 1 else 0
+            lastRejected = fix
+            if (rejectStreak >= 2 || (lastGoodMs > 0 && fix.timeMs - lastGoodMs > 20_000)) { plausible = true; resync = true }
+        }
 
         if (!plausible) {
             rejectedFixes++
@@ -76,14 +91,15 @@ class RouteTracker(val route: CandidateRoute, private val evaluation: RouteEvalu
             if (lastSpeed > 2.0 && !confirmedOff) lastAlong = minOf(line.lengthM, lastAlong + minOf(lastSpeed * dt * 0.9, 150.0))
             return state(onRoute = !confirmedOff, fix = fix, snapPoint = null, snapBearing = null)
         }
-        val firstFix = lastGood == null
-        lastGood = fix.position
+        val firstFix = lastGood == null || resync
+        lastGood = fix.position; lastGoodMs = fix.timeMs; rejectStreak = 0; lastRejected = null
         fix.speedMps?.let { lastSpeed = it }
         noteSpeed(fix.speedMps, fix.timeMs)
         val stopped = speedNow < 1.2
 
         val window = 60  // vertices ahead to search: enough for a few hundred metres on urban roads
-        val snap = line.snap(fix.position, (lastIndex - 3).coerceAtLeast(0), (lastIndex + window).coerceAtMost(line.points.size - 1))
+        val snap = (if (resync) line.snap(fix.position, lastIndex.coerceAtLeast(0), line.points.size - 1)?.takeIf { it.offsetM <= 60 } else null)
+            ?: line.snap(fix.position, (lastIndex - 3).coerceAtLeast(0), (lastIndex + window).coerceAtMost(line.points.size - 1))
             ?: line.snap(fix.position)
             ?: return state(onRoute = true, fix = fix, snapPoint = null, snapBearing = null)
         val headingOk = fix.bearingDeg == null || speedNow < 3 || Geo.angleDiff(fix.bearingDeg, snap.bearingDeg) < 75
@@ -237,7 +253,7 @@ class AlertPlanner(private val route: CandidateRoute, private val evaluation: Ro
 
     // ---- flyover / underpass hints (filled in from drivers' answers and the map tiles as the car approaches) ----
     private val levelHints = java.util.concurrent.ConcurrentHashMap<Int, LevelCall>()
-    private val levelTried = HashMap<Int, Long>()
+    private val levelTried = java.util.concurrent.ConcurrentHashMap<Int, Long>()
     private val decisionPoints: List<Double> = (route.maneuvers.filter { it.type != ManeuverType.DEPART && it.type != ManeuverType.ARRIVE }
         .map { it.distanceAlongM } + route.splits.map { it.distanceAlongM }).distinctBy { it.toInt() / 25 }.sorted()
 

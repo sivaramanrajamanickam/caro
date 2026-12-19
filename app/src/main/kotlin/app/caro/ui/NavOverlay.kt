@@ -195,8 +195,8 @@ fun NavOverlay(d: DriveUi, following: Boolean, viewMode: ViewMode, onToggleView:
             }
         }
 
-        Column(Modifier.align(if (wide) Alignment.BottomEnd else Alignment.BottomCenter).then(if (wide) Modifier.width(minOf(maxWidth * 0.5f, 480.dp)) else Modifier.fillMaxWidth())) {
-            Row(Modifier.align(Alignment.End).padding(14.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        // The map buttons. Sideways: a column down the right edge, so the middle of the screen (the car) stays clear.
+        val buttons: @Composable () -> Unit = {
                 // Small floating window, so you can use WhatsApp/music and still see the next turn.
                 sos?.invoke()
                 // Report (accident, jam, police...): first of two taps.
@@ -209,7 +209,11 @@ fun NavOverlay(d: DriveUi, following: Boolean, viewMode: ViewMode, onToggleView:
                 // Cycle the view: 3D driving view -> flat heading-up -> north-up.
                 MapButton(viewMode.icon(), viewMode.word(), "Map view: ${viewMode.word()}, tap to change", onToggleView)
             }
-            Surface(shape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp), shadowElevation = 12.dp) {
+        if (wide) Column(Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) { buttons() }
+        // Trip bar: full width at the bottom upright; sideways it sits under the instruction card on the left.
+        Column(Modifier.align(if (wide) Alignment.BottomStart else Alignment.BottomCenter).then(if (wide) cardWidth.padding(start = 10.dp) else Modifier.fillMaxWidth())) {
+            if (!wide) Row(Modifier.align(Alignment.End).padding(14.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) { buttons() }
+            Surface(shape = if (wide) RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp) else RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp), shadowElevation = 12.dp) {
                 Column(Modifier.navigationBarsPadding().padding(horizontal = 18.dp, vertical = 12.dp)) {
                     if (d.rechecking) LinearProgressIndicator(Modifier.fillMaxWidth().height(3.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) {

@@ -108,8 +108,9 @@ fun SettingsScreen(vm: MainViewModel, onBack: () -> Unit) {
             Section("Offline maps")
             val maps by vm.savedMaps.collectAsState()
             LaunchedEffect(Unit) { vm.refreshSavedMaps() }
-            Text("Download a trip's map from the route list (\"Save map for no signal\"). It covers the route and 5 km around it, so the map and turn-by-turn " +
-                "keep working without signal. Maps not marked Keep are deleted when the trip ends. Finding a new route still needs internet.",
+            Text("CARO quietly saves the map 3 km around each route, and the road network 10 km around it, while you have signal. " +
+                "With no signal the map, turn-by-turn and re-routing (worked out on the phone, inside that strip) keep going. " +
+                "A cut-off download carries on by itself when the signal comes back. Route maps not marked Keep are deleted when the trip ends.",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             if (maps.isEmpty()) Text("No offline maps saved.", style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(vertical = 6.dp))
             maps.forEach { m ->
@@ -124,6 +125,15 @@ fun SettingsScreen(vm: MainViewModel, onBack: () -> Unit) {
                     Switch(m.keep, { vm.keepSavedMap(m.id, it) })
                     IconButton(onClick = { vm.deleteSavedMap(m.id) }) { Icon(Icons.Filled.Delete, "Delete offline map") }
                 }
+            }
+            var roadNetMb by remember { mutableStateOf(vm.roadNetworkMb()) }
+            Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Road network for offline re-routing", style = MaterialTheme.typography.bodyMedium)
+                    Text("${"%.1f".format(roadNetMb)} MB · reused by later trips, unused areas go after 60 days",
+                        style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                IconButton(onClick = { vm.clearRoadNetwork(); roadNetMb = 0.0 }) { Icon(Icons.Filled.Delete, "Delete offline road network") }
             }
 
             Section("Voice & alerts")

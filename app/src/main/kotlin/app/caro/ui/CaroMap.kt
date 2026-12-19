@@ -191,11 +191,18 @@ class CaroMapController(private val map: MapLibreMap, private val style: Style, 
 
     private fun moveCamera(p: LatLng, bearing: Double, durationMs: Int) {
         val h = view.height.takeIf { it > 0 } ?: 1600
+        val w = view.width.takeIf { it > 0 } ?: 900
+        val dp = view.resources.displayMetrics.density
+        // Sideways (wide screen): the instruction card and trip bar sit on the left and the buttons on the right edge,
+        // so put the car in the middle of the free area between them.
+        val sideways = w > h && w / dp > 560
+        val left = if (sideways) minOf(w * 0.48, 470.0 * dp) + 10 * dp else 0.0
+        val right = if (sideways) 84.0 * dp else 0.0
         val b = CameraPosition.Builder().target(MLatLng(p.lat, p.lon))
         when (viewMode) {
-            ViewMode.DRIVE_3D -> b.zoom(17.3).tilt(60.0).bearing(bearing).padding(0.0, h * 0.42, 0.0, 0.0)
-            ViewMode.HEADING_UP -> b.zoom(16.5).tilt(0.0).bearing(bearing).padding(0.0, h * 0.25, 0.0, 0.0)
-            ViewMode.NORTH_UP -> b.zoom(16.0).tilt(0.0).bearing(0.0).padding(0.0, 0.0, 0.0, 0.0)
+            ViewMode.DRIVE_3D -> b.zoom(17.3).tilt(60.0).bearing(bearing).padding(left, h * (if (sideways) 0.30 else 0.42), right, 0.0)
+            ViewMode.HEADING_UP -> b.zoom(16.5).tilt(0.0).bearing(bearing).padding(left, h * (if (sideways) 0.15 else 0.25), right, 0.0)
+            ViewMode.NORTH_UP -> b.zoom(16.0).tilt(0.0).bearing(0.0).padding(left, 0.0, right, 0.0)
         }
         map.easeCamera(CameraUpdateFactory.newCameraPosition(b.build()), durationMs)
     }

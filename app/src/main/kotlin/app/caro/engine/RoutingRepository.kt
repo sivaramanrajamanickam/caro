@@ -39,6 +39,8 @@ data class PlanResult(
     val liveSegments: Int,
     val sharedSegments: Int,
     val computedMs: Long,
+    /** Found on the phone (no internet): no live traffic, roads from the downloaded strip only. */
+    val offline: Boolean = false,
 )
 
 fun SegmentStatEntity.toBucket() = BucketStat(segmentId, dayKey, bucket, runCatching { Condition.valueOf(condition) }.getOrDefault(Condition.NORMAL),
@@ -59,16 +61,50 @@ class RoutingRepository(
 
     private val sharedFetchedAt = HashMap<String, Long>()
 
+    /** On-phone router for when the server can't be reached; set by the app container. */
+    @Volatile var offlineRouter: (() -> app.caro.core.route.OfflineRouter?)? = null
+    /** Whether the phone looks online (validated network, servers answering). */
+    @Volatile var isOnline: () -> Boolean = { true }
+    @Volatile private var lastServerTryMs = 0L
+    @Volatile private var usedOffline = false
+
+    /**
+     * Routes from the server, or from the phone when there is no internet. While offline it still tries the server
+     * once a minute, so a returning signal is noticed even if the phone thought it was offline.
+     */
+    private suspend fun fetchRoutes(points: List<LatLng>, alternatives: Int, exclude: Set<String>, bearing: Double?): List<CandidateRoute> {
+        val local = offlineRouter?.invoke()
+        val now = System.currentTimeMillis()
+        suspend fun onPhone(cause: Exception?): List<CandidateRoute> {
+            val r = withContext(Dispatchers.Default) { local!!.route(points, alternatives, exclude, bearing) }
+            if (r.isEmpty() && cause != null) throw cause
+            if (r.isNotEmpty()) usedOffline = true
+            return r
+        }
+        if (local != null && !isOnline() && now - lastServerTryMs < 60_000) return onPhone(null)
+        lastServerTryMs = now
+        return try {
+            osrm.route(points, alternatives, exclude, bearing)
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e
+        } catch (e: app.caro.core.osrm.OsrmException) { throw e      // the server answered: no such route
+        } catch (e: Exception) {
+            if (e is app.caro.net.HttpException && e.code == 400) throw e   // a real "no route" answer
+            if (local == null) throw e
+            app.caro.engine.CrashLog.note("server unreachable (${e.javaClass.simpleName}): routing on the phone")
+            onPhone(e)
+        }
+    }
+
     suspend fun timeContext(): TimeContext {
         val s = settings.current()
         return TimeContext(weekend = s.weekend, holidays = HolidayCalendar(s.holidays))
     }
 
     /** Local + shared statistics and live state for these segments, in one batch. */
-    suspend fun knowledge(ids: Collection<String>, driverHash: String?): Pair<Map<String, Pair<SegmentHistory?, LiveState?>>, Pair<Int, Int>> = withContext(Dispatchers.IO) {
+    suspend fun knowledge(ids: Collection<String>, driverHash: String?, online: Boolean = true): Pair<Map<String, Pair<SegmentHistory?, LiveState?>>, Pair<Int, Int>> = withContext(Dispatchers.IO) {
         val list = ids.toList()
         // Refresh shared consensus at most every 6 hours per segment (cheap, cached in Room).
-        if (supabase.configured && settings.current().shareAnonymous) {
+        if (online && supabase.configured && settings.current().shareAnonymous) {
             val now = System.currentTimeMillis()
             val stale = list.filter { now - (sharedFetchedAt[it] ?: 0L) > 6 * 3_600_000L }
             if (stale.isNotEmpty()) runCatching { withTimeoutOrNull(5_000) { supabase.weights(stale) } }.getOrNull()?.let { rows ->
@@ -76,7 +112,7 @@ class RoutingRepository(
             }
         }
         val stats = list.chunked(500).flatMap { db.learning().stats(it) }.groupBy { it.segmentId }
-        val live: Map<String, LiveState> = if (supabase.configured && driverHash != null)
+        val live: Map<String, LiveState> = if (online && supabase.configured && driverHash != null)
             runCatching { withTimeoutOrNull(4_000) { supabase.live(list, driverHash) } }.getOrNull().orEmpty() else emptyMap()
         val shared = stats.values.count { rows -> rows.any { it.origin == "shared" } }
         list.associateWith { id -> (stats[id]?.let { SegmentHistory(id, it.map { r -> r.toBucket() }) }) to live[id] } to (live.size to shared)
@@ -84,7 +120,7 @@ class RoutingRepository(
 
     /** Driving distance from [from] (heading [bearing]) to [to], or null. Used for the cost of missing a turn. */
     suspend fun distanceFrom(from: LatLng, bearing: Double?, to: LatLng): Double? =
-        runCatching { osrm.route(listOf(from, to), 0, emptySet(), bearing).minOfOrNull { it.distanceM } }.getOrNull()
+        runCatching { fetchRoutes(listOf(from, to), 0, emptySet(), bearing).minOfOrNull { it.distanceM } }.getOrNull()
 
     suspend fun plan(
         origin: LatLng,
@@ -104,19 +140,22 @@ class RoutingRepository(
                 s.vias.split(';').mapNotNull { p -> p.split(',').takeIf { it.size == 2 }?.let { LatLng(it[0].toDouble(), it[1].toDouble()) } },
                 s.actualS, s.plannedS, s.trips, s.lastUsedMs)
         }, origin, destination).map { it.vias }
-        val gen = CandidateGenerator({ pts, alts, ex -> osrm.route(pts, alts, ex, startBearing) })
-        val res = gen.generate(CandidateRequest(origin, destination, wanted, exclude, shortcuts = shortcuts))
-        val wx = weather.current(origin)
+        usedOffline = false
+        val gen = CandidateGenerator({ pts, alts, ex -> fetchRoutes(pts, alts, ex, startBearing) })
+        val res = gen.generate(CandidateRequest(origin, destination, wanted, exclude, shortcuts = shortcuts,
+            timeBudgetMs = if (isOnline()) 9_000 else 4_000))
+        val offline = usedOffline
+        val wx = if (offline) null else weather.current(origin)
         val time = timeContext()
         val predictor = SegmentPredictor(time, driving = settings.current().driving)
         val ids = res.routes.flatMap { r -> r.segments.map { it.id } }.toSet()
-        val (know, counts) = knowledge(ids, driverHash)
+        val (know, counts) = knowledge(ids, driverHash, online = !offline)
         rememberSegments(res.routes)
         // Drivers' reports (accidents, jams, floods...) and usual jam spots along all candidates: extra minutes where they are.
         val all = res.routes.flatMap { it.geometry }
-        val tolls = if (all.isEmpty() || roadReports == null) emptyList() else runCatching {
+        val tolls = if (all.isEmpty() || roadReports == null || offline) emptyList() else runCatching {
             roadReports!!.tolls(all.minOf { it.lat }, all.minOf { it.lon }, all.maxOf { it.lat }, all.maxOf { it.lon }) }.getOrDefault(emptyList())
-        val (live, spots) = if (all.isEmpty() || roadReports == null) emptyList<app.caro.core.score.RoadReport>() to emptyList() else {
+        val (live, spots) = if (all.isEmpty() || roadReports == null || offline) emptyList<app.caro.core.score.RoadReport>() to emptyList() else {
             val s = all.minOf { it.lat }; val w = all.minOf { it.lon }; val n = all.maxOf { it.lat }; val e = all.maxOf { it.lon }
             runCatching { roadReports!!.reports(s, w, n, e) }.getOrDefault(emptyList()) to
                 (if (departureMs - System.currentTimeMillis() < 30 * 60_000L) runCatching { roadReports!!.hotspots(s, w, n, e) }.getOrDefault(emptyList()) else emptyList())
@@ -129,7 +168,7 @@ class RoutingRepository(
                     .let { e -> if (tolls.isEmpty()) e else e.copy(tollPlazas = app.caro.core.score.ReportPenalty.tollsOn(e.route.line, tolls).size) }
             }, mode)
         }
-        return PlanResult(ranked, wx, res.requests, res.rejected, counts.first, counts.second, System.currentTimeMillis() - t0)
+        return PlanResult(ranked, wx, res.requests, res.rejected, counts.first, counts.second, System.currentTimeMillis() - t0, offline)
     }
 
     /** Orders stops (unless the driver fixed the order), then plans each leg at its own departure time. */
@@ -146,7 +185,12 @@ class RoutingRepository(
         dwellS: Double = 300.0,
     ): Pair<List<Int>, List<PlanResult>> {
         val order = if (keepOrder || stops.size < 2) stops.indices.toList() else {
-            val m = osrm.table(listOf(origin) + stops)
+            val m = runCatching { osrm.table(listOf(origin) + stops) }.getOrElse { e ->
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                // No internet: straight-line distances are good enough to order the stops.
+                val pts = listOf(origin) + stops
+                Array(pts.size) { i -> DoubleArray(pts.size) { j -> app.caro.core.geo.Geo.distanceM(pts[i], pts[j]) / 12.0 } }
+            }
             app.caro.core.route.StopOrder.optimise(m, lastIsFinal).map { it - 1 }
         }
         val legs = ArrayList<PlanResult>()

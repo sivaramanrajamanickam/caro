@@ -1,0 +1,43 @@
+name: Road network (offline re-routing)
+
+# Monthly (and by hand): cut Peninsular Malaysia's car roads from OpenStreetMap into ~0.2-degree tiles for the app's
+# offline route finder. Published on the "roadnet-latest" release; the phone downloads only the tiles along a trip.
+on:
+  schedule:
+    - cron: "0 20 5 * *"     # 5th of each month, 4 AM Malaysia time
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install "osmium==4.0.2"
+      - name: Download the OpenStreetMap extract
+        run: |
+          for host in download.openstreetmap.fr download.geofabrik.de; do
+            if [ $host = download.geofabrik.de ]; then url=https://download.geofabrik.de/asia/malaysia-singapore-brunei-latest.osm.pbf;
+            else url=https://download.openstreetmap.fr/extracts/asia/malaysia.osm.pbf; fi
+            curl -4 -fL --retry 4 --retry-delay 20 --retry-all-errors --connect-timeout 30 -o /tmp/my.osm.pbf "$url" && break
+            curl -6 -fL --retry 2 --retry-delay 20 --connect-timeout 30 -o /tmp/my.osm.pbf "$url" && break
+          done
+          ls -l /tmp/my.osm.pbf
+      - name: Build tiles
+        run: python routing/build_graph.py /tmp/my.osm.pbf dist/roadnet --tile 0.2
+      - name: Publish to the roadnet-latest release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view roadnet-latest >/dev/null 2>&1 || \
+            gh release create roadnet-latest --title "Road network (offline re-routing)" --latest=false \
+              --notes "Car roads of Peninsular Malaysia in tiles, rebuilt monthly from OpenStreetMap (ODbL, © OpenStreetMap contributors). Downloaded by the CARO app along each trip; nothing to install by hand."
+          # Tiles first, the listing last, so a phone never sees a listing for tiles that aren't up yet.
+          ls dist/roadnet/*.bin.gz | xargs -n 50 gh release upload roadnet-latest --clobber
+          gh release upload roadnet-latest dist/roadnet/tiles.json --clobber

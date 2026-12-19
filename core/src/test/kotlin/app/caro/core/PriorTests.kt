@@ -520,3 +520,20 @@ class BypassTests {
         org.junit.Assert.assertTrue(b.toString(), b.firstOrNull()?.confirmed == true)
     }
 }
+
+class FreezeTests {
+    @org.junit.Test
+    fun carIsPickedUpAgainAfterAGpsGap() {
+        val n = 81
+        val pts = (0 until n).map { Fixtures.offset(Fixtures.KL, it * 50.0, 0.0) }
+        val steps = listOf(Fixtures.Step(0, "depart", null, "Jalan A"), Fixtures.Step(80, "arrive", null, "Jalan A"))
+        val r = app.caro.core.osrm.OsrmParser.parseRoutes(Fixtures.osrmJson(pts, (0 until n).map { 100L + it }, List(n - 1) { 15.0 }, emptySet(), steps), "t").single()
+        val t = app.caro.core.nav.RouteTracker(r, null)
+        var time = 0L
+        for (x in 0..400 step 20) { t.update(app.caro.core.nav.Fix(time, Fixtures.offset(Fixtures.KL, x.toDouble(), 0.0), 5.0, 15.0, 90.0)); time += 1000 }
+        time += 90_000   // 90 s without GPS (tunnel / app paused): the car drove on ~1.3 km
+        var st: app.caro.core.nav.NavState? = null
+        for (x in 1750..1850 step 15) { st = t.update(app.caro.core.nav.Fix(time, Fixtures.offset(Fixtures.KL, x.toDouble(), 0.0), 5.0, 15.0, 90.0)); time += 1000 }
+        org.junit.Assert.assertEquals(1850.0, st!!.distanceAlongM, 60.0)
+    }
+}

@@ -82,14 +82,40 @@ class AppContainer(ctx: Context) {
     }
 
     val roadReports = app.caro.engine.RoadReportsRepo(supabase)
-    val routing = RoutingRepository(db, settings, osrm, weather, supabase, candidatesPerCheck).also { it.roadReports = roadReports }
+    val offlineRouting = app.caro.engine.OfflineRouting(ctx)
+    val routing = RoutingRepository(db, settings, osrm, weather, supabase, candidatesPerCheck).also {
+        it.roadReports = roadReports
+        it.offlineRouter = { offlineRouting.router() }
+        it.isOnline = { network.online.value }
+    }
+
+    /** Road network around a route for re-routing without internet (downloads when online, else loads what's saved). */
+    fun prepareOfflineRouting(route: List<app.caro.core.geo.LatLng>) {
+        val online = network.online.value
+        if (!online && offlineRouting.router() != null) return   // keep the strip we have; nothing new can come
+        scope.launch { runCatching { offlineRouting.prepare(route, online) }.onFailure { app.caro.engine.CrashLog.caught("offline routing", it) } }
+    }
+
+    init {
+        // Signal back (and app start): finish any route map or road network download that was cut off.
+        scope.launch {
+            network.online.collect { on ->
+                if (!on) return@collect
+                runCatching { offlineMaps.resume() }
+                offlineRouting.lastRoute.takeIf { it.size >= 2 }?.let { prepareOfflineRouting(it) }
+            }
+        }
+    }
     val learning = LearningRepository(db, settings, osrm, supabase, routing)
     val speaker by lazy { Speaker(ctx) }
     val structures = app.caro.engine.Structures(ctx, supabase)
     val navigation by lazy { NavigationController(ctx, db, settings, routing, speaker).also {
         it.structures = structures; it.roadReports = roadReports
         // Every route that becomes active (start, re-route) gets a silent offline copy of the map around it.
-        it.onRouteActive = { e -> if (network.online.value) offlineMaps.auto(e.route.geometry, server.tileStyleUrl) }
+        it.onRouteActive = { e ->
+            if (network.online.value) offlineMaps.auto(e.route.geometry, server.tileStyleUrl)
+            prepareOfflineRouting(e.route.geometry)
+        }
         it.onServerResult = network::reportRequest
     } }
 }
