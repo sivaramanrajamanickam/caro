@@ -496,11 +496,26 @@ class OfflineRouter(private val g: RoadGraph) {
             val before = bearingIn(i); val after = bearingOut(i)
             val turn = Geo.turnDeg(before, after)
             val nameBefore = g.name(edgeAt[i - 1]); val nameAfter = g.name(edgeAt[i])
-            val modifier = modifierOf(turn)
+            var modifier = modifierOf(turn)
             val sameRoad = nameAfter == nameBefore || nameAfter.isBlank()
+            // Onto a slip road (from a main road = exit, otherwise = joining the highway): always said, even when straight.
+            val rampStart = isLink(edgeAt[i]) && !isLink(edgeAt[i - 1]) && g.arms(v) >= 3
+            val type = when {
+                rampStart && g.cls(edgeAt[i - 1]) in 1..4 -> ManeuverType.OFF_RAMP
+                rampStart -> ManeuverType.ON_RAMP
+                modifier == "straight" -> ManeuverType.NEW_NAME
+                else -> ManeuverType.TURN
+            }
+            if (rampStart && modifier == "straight") modifier = if (turn >= 0) "slight right" else "slight left"
             // Going straight on along the same road, or a plain bend where nothing else joins: nothing to say.
-            if (modifier == "straight" && sameRoad) continue
-            if (g.arms(v) < 3 && sameRoad) continue
+            if (!rampStart && modifier == "straight" && sameRoad) continue
+            if (!rampStart && g.arms(v) < 3 && sameRoad) continue
+            // A slip road is usually unnamed: name it after the road it leads to.
+            val sayName = if (rampStart && nameAfter.isBlank()) {
+                var k = i; var n = ""
+                while (k < edgeAt.size && n.isBlank() && cum[k] - cum[i] < 5_000) { n = g.name(edgeAt[k]); k++ }
+                n
+            } else nameAfter
             // The other roads at this junction: the one closest to ours is the easy mistake.
             var wrong: Int? = null; var wrongDiff = Double.MAX_VALUE
             for (e in g.firstEdge(v) until g.firstEdge(v + 1)) if (e != edgeAt[i] && g.shapeSize(e) >= 2) {
@@ -510,9 +525,9 @@ class OfflineRouter(private val g: RoadGraph) {
                 if (d < wrongDiff) { wrongDiff = d; wrong = bOut.toInt() }
             }
             maneuvers += Maneuver(
-                type = if (modifier == "straight") ManeuverType.NEW_NAME else ManeuverType.TURN,
+                type = type,
                 modifier = modifier, location = geometry[i], bearingBefore = before.toInt(), bearingAfter = after.toInt(),
-                exit = null, roadName = nameAfter, roadRef = null, destinations = null, distanceAlongM = cum[i],
+                exit = null, roadName = sayName, roadRef = null, destinations = null, distanceAlongM = cum[i],
                 lanes = emptyList(), wrongBearing = wrong,
             )
         }
@@ -527,6 +542,8 @@ class OfflineRouter(private val g: RoadGraph) {
             segments = segments, maneuvers = maneuvers, junctionDistancesM = junctions.map { cum[it.first] },
         )
     }
+
+    private fun isLink(e: Int) = g.cls(e) in setOf(2, 4, 6, 8, 10)
 
     private fun modifierOf(turn: Double): String {
         val a = abs(turn)
