@@ -33,7 +33,7 @@ jobs:
         run: python routing/build_graph.py /tmp/my.osm.pbf dist/roadnet --tile 0.2
       - name: Build places (petrol, food, coffee, marts, mosques, R&R)
         run: python routing/build_pois.py /tmp/my.osm.pbf dist/pois-my.tsv.gz
-      - name: Build toll prices (LLM rates via kadar-tol-malaysia, plazas from OpenStreetMap)
+      - name: Build toll prices (LLM rates, plazas from OpenStreetMap)
         run: python routing/build_tolls.py /tmp/my.osm.pbf dist/tolls-my.json.gz
       - name: Publish to the roadnet-latest release
         env:

@@ -279,3 +279,14 @@ The app (optional, Settings) downloads it with WorkManager (Wi-Fi only by defaul
   "No toll (motorcycle)".
 - Rain: in motorcycle mode, weather at the start, middle and end of the best route; a note on the route list and in
   the spoken start ("Rain near your destination. Ride carefully.").
+
+## Toll prices for open-system highways (Dec 2026)
+
+- `routing/build_tolls.py` now also reads LLM's calculator directly for highways with a flat toll per plaza
+  (`getTollRate/<highway>/<plaza>/null`, found in LLM's own page script): KESAS, LDP, SMART, DUKE, MEX, NPE, SPRINT,
+  AKLEH, SILK, GUTHRIE, LKSA, LATAR, SUKE, DASH, SPE, KL-Karak, Cheras-Kajang, Sungai Besi, SPDH, BKE, BORR,
+  Penang bridges, Second Link (73 plazas). Saved copy `routing/llm-open-rates.json` is used if LLM can't be reached
+  (refresh with `python routing/build_tolls.py --save-fallback`).
+- Output gains `"flat": [[highway, plaza, sen1..sen5]]`; `TollPricing` adds a plaza's flat rate when no entry-exit
+  pair prices it. Open plazas are matched to OSM booths only inside a rough area per highway; plazas from two
+  highways matching the same booths are left unplaced (route shows "+").

@@ -161,8 +161,9 @@ fun SettingsScreen(vm: MainViewModel, onBack: () -> Unit) {
             Section("Toll prices")
             if (s.motorcycle) Text("Motorcycle mode: motorcycles ride free on Malaysian toll roads and bridges, so routes show \"No toll\".",
                 style = MaterialTheme.typography.bodySmall, fontWeight = androidx.compose.ui.text.font.FontWeight.Medium)
-            Text("Official LLM rates for PLUS, LPT1, LEKAS, SDE, SKVE and WCE, priced from where you enter to where you exit. " +
-                "Highways with a flat toll at each plaza (most Klang Valley ones) aren't in the official price list yet: routes there show \"+\".",
+            Text("Official LLM rates. PLUS, LPT1, LEKAS, SDE, SKVE and WCE are priced from where you enter to where you exit; " +
+                "highways with a flat toll at each plaza (KESAS, SMART, DUKE, MEX, LDP, the Penang bridges and more) are priced plaza by plaza. " +
+                "Where a plaza can't be matched to the map, the route shows \"+\".",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Row(Modifier.horizontalScroll(rememberScrollState()).padding(vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 listOf(1 to "Car", 2 to "Van / small lorry", 3 to "Lorry 3+ axles", 4 to "Taxi", 5 to "Bus").forEach { (k, label) ->

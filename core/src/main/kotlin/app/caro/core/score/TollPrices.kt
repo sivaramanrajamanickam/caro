@@ -18,7 +18,16 @@ data class PricedPlaza(val highway: Int, val id: Int, val name: String, val poin
  * Official toll rates (LLM, Malaysian Highway Authority) from entry to exit plaza, per vehicle class 1..5
  * (1 car, 2 two-axle lorry/van, 3 three+ axle lorry, 4 taxi, 5 bus). See routing/build_tolls.py.
  */
-class TollTable(val highways: Map<Int, String>, val plazas: List<PricedPlaza>, private val rates: Map<Long, IntArray>, val ratesFrom: String?) {
+class TollTable(
+    val highways: Map<Int, String>, val plazas: List<PricedPlaza>, private val rates: Map<Long, IntArray>, val ratesFrom: String?,
+    private val flat: Map<Long, IntArray> = emptyMap(),
+) {
+    /** Flat rate in sen charged when passing this plaza (open-system highways such as KESAS, SMART, DUKE), or null. */
+    fun flatRate(highway: Int, plaza: Int, vehicleClass: Int): Int? =
+        flat[key(highway, plaza, 0)]?.getOrNull(vehicleClass - 1)?.takeIf { it >= 0 }
+
+    val flatCount get() = flat.size
+
     /** Rate in sen for this pair (either direction), or null. */
     fun rate(highway: Int, a: Int, b: Int, vehicleClass: Int): Int? {
         val r = rates[key(highway, a, b)] ?: rates[key(highway, b, a)] ?: return null
@@ -41,7 +50,12 @@ class TollTable(val highways: Map<Int, String>, val plazas: List<PricedPlaza>, p
                 val a = e.jsonArray
                 rates[key(a[0].jsonPrimitive.int, a[1].jsonPrimitive.int, a[2].jsonPrimitive.int)] = IntArray(5) { i -> a.getOrNull(3 + i)?.jsonPrimitive?.int ?: -1 }
             }
-            return TollTable(highways, plazas, rates, o["ratesFrom"]?.jsonPrimitive?.contentOrNull)
+            val flat = HashMap<Long, IntArray>()
+            (o["flat"] as? JsonArray).orEmpty().forEach { e ->
+                val a = e.jsonArray
+                flat[key(a[0].jsonPrimitive.int, a[1].jsonPrimitive.int, 0)] = IntArray(5) { i -> a.getOrNull(2 + i)?.jsonPrimitive?.int ?: -1 }
+            }
+            return TollTable(highways, plazas, rates, o["ratesFrom"]?.jsonPrimitive?.contentOrNull, flat)
         }
     }
 }
@@ -58,7 +72,7 @@ object TollPricing {
 
     /**
      * Plazas passed, in order; then per highway, from each entry the farthest exit that has a rate (a closed system
-     * like PLUS charges entry to exit; a barrier plaza pairs with the next one). Returns null if nothing is priced.
+     * like PLUS charges entry to exit); plazas of open-system highways charge their flat rate. Returns null if nothing is priced.
      */
     fun price(line: MeasuredLine, table: TollTable, vehicleClass: Int = 1): TollPrice? {
         val pts = line.points
@@ -94,7 +108,14 @@ object TollPricing {
                     val r = table.rate(h, passes[k].plaza.id, passes[m].plaza.id, vehicleClass) ?: continue
                     bestEnd = m; bestRate = r; break
                 }
-                if (bestEnd < 0) { k++; continue }
+                if (bestEnd < 0) {
+                    // Open system: a flat toll at this plaza, whatever comes before or after.
+                    table.flatRate(h, passes[k].plaza.id, vehicleClass)?.let { r ->
+                        sen += r; priced++
+                        legs += "${passes[k].plaza.name.lowercase().titleCase()} RM ${"%.2f".format(r / 100.0)}"
+                    }
+                    k++; continue
+                }
                 sen += bestRate; priced += bestEnd - k + 1
                 legs += "${passes[k].plaza.name.lowercase().titleCase()} → ${passes[bestEnd].plaza.name.lowercase().titleCase()} RM ${"%.2f".format(bestRate / 100.0)}"
                 k = bestEnd + 1
