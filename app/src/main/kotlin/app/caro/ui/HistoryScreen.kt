@@ -69,7 +69,7 @@ fun HistoryScreen(vm: MainViewModel, onBack: () -> Unit) {
                 Card(shape = RoundedCornerShape(16.dp)) {
                     Column(Modifier.padding(14.dp).fillMaxWidth()) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(if (j.mode == "RECORD_ONLY") "Recorded drive" else (j.destName ?: "Trip"), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                            Text((if (j.mode.startsWith(app.caro.engine.MOTO_PREFIX)) "🏍 " else "") + if (j.mode.endsWith("RECORD_ONLY")) "Recorded drive" else (j.destName ?: "Trip"), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
                             Text(java.time.Instant.ofEpochMilli(j.startedMs).atZone(java.time.ZoneId.systemDefault()).format(java.time.format.DateTimeFormatter.ofPattern("d MMM, h:mm a")),
                                 style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }

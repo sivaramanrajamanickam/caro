@@ -6,6 +6,7 @@ import app.caro.core.route.OfflineRouter
 import app.caro.core.route.RoadGraph
 import app.caro.core.route.RoadTiles
 import app.caro.core.route.SpeedLimitProfile
+import app.caro.core.route.Vehicle
 import java.nio.ByteBuffer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -150,5 +151,32 @@ class OfflineRouterTests {
         assertEquals(1, merged.banCount)
         val r = OfflineRouter(merged).route(listOf(LatLng(3.2, 101.1955), LatLng(3.2045, 101.2)), 0).single()
         assertTrue(r.maneuvers.any { it.roadName == "Jalan Pusing" })
+    }
+
+    // Further east on rules-graph.bin: a motorcycle-only path (Lorong Motosikal) next to a long road for everyone,
+    // and a road closed to motorcycles (Terowong Kereta) next to an old road for everyone.
+    @Test fun motorcyclesTakeTheirOwnLanes() {
+        val a = LatLng(3.3, 101.3002); val b = LatLng(3.3, 101.3048)
+        val car = rulesRouter.route(listOf(a, b), 0).single()
+        val moto = rulesRouter.route(listOf(a, b), 0, vehicle = Vehicle.MOTORCYCLE).single()
+        assertTrue(car.distanceM > 2_000)                       // cars go round on Jalan Jauh
+        assertTrue(moto.distanceM < 700)                        // riders take the lane
+        assertTrue(moto.segments.any { it.roadName == "Lorong Motosikal" })
+        assertTrue(car.segments.none { it.roadName == "Lorong Motosikal" })
+    }
+
+    @Test fun motorcyclesKeepOffClosedRoads() {
+        val a = LatLng(3.4, 101.4002); val b = LatLng(3.4, 101.4048)
+        val car = rulesRouter.route(listOf(a, b), 0).single()
+        val moto = rulesRouter.route(listOf(a, b), 0, vehicle = Vehicle.MOTORCYCLE).single()
+        assertTrue(car.segments.any { it.roadName == "Terowong Kereta" })
+        assertTrue(moto.segments.none { it.roadName == "Terowong Kereta" })
+        assertTrue(moto.distanceM > 2_000)
+        val tunnel = (0 until rules.edgeCount).first { rules.name(it) == "Terowong Kereta" }
+        assertTrue(rules.noMotorcycles(tunnel) && !rules.noCars(tunnel))
+        // Access marks survive joining tiles.
+        val merged = RoadGraph.merge(listOf(rules))
+        assertTrue(merged.noMotorcycles((0 until merged.edgeCount).first { merged.name(it) == "Terowong Kereta" }))
+        assertTrue(merged.noCars((0 until merged.edgeCount).first { merged.name(it) == "Lorong Motosikal" }))
     }
 }

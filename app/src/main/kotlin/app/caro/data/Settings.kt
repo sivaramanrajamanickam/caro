@@ -68,10 +68,15 @@ data class CaroSettings(
     val askStructures: Boolean = true,      // optional: after a trip, ask about suspected flyovers the map doesn't show            // shrink to picture-in-picture when leaving the app while navigating
     /** Toll vehicle class: 1 car, 2 van/2-axle lorry, 3 lorry 3+ axles, 4 taxi, 5 bus. */
     val tollClass: Int = 1,
+    /** CAR or MOTORCYCLE: which roads may be used, map icon, toll prices, rider alerts, and which learning the trip feeds. */
+    val vehicle: String = "CAR",
     val placesEnabled: Boolean = false,     // offline Overture place search (optional download)
     val placesWifiOnly: Boolean = true,
     val placesMonths: Int = 1,              // update every N months, 0 = never
-)
+) {
+    val motorcycle: Boolean get() = vehicle == "MOTORCYCLE"
+    val routeVehicle: app.caro.core.route.Vehicle get() = if (motorcycle) app.caro.core.route.Vehicle.MOTORCYCLE else app.caro.core.route.Vehicle.CAR
+}
 
 class SettingsRepo(private val ctx: Context) {
     private object K {
@@ -98,6 +103,7 @@ class SettingsRepo(private val ctx: Context) {
         val pipAuto = booleanPreferencesKey("pip_auto")
         val askStructures = booleanPreferencesKey("ask_structures")
         val tollClass = intPreferencesKey("toll_class")
+        val vehicle = stringPreferencesKey("vehicle")
         val syncStatus = stringPreferencesKey("sync_status")
         val carShape = stringPreferencesKey("car_shape")
         val carColour = intPreferencesKey("car_colour")
@@ -147,6 +153,7 @@ class SettingsRepo(private val ctx: Context) {
         pipAuto = p[K.pipAuto] ?: true,
         askStructures = p[K.askStructures] ?: true,
         tollClass = p[K.tollClass] ?: 1,
+        vehicle = p[K.vehicle] ?: "CAR",
         syncStatus = p[K.syncStatus] ?: "",
         carShape = p[K.carShape] ?: "SEDAN",
         carColour = p[K.carColour] ?: 0xFFF4F5F7.toInt(),
@@ -189,6 +196,7 @@ class SettingsRepo(private val ctx: Context) {
     suspend fun setVoice(v: Boolean) = ctx.store.edit { it[K.voice] = v }
     suspend fun setDriving(d: app.caro.core.learn.DrivingProfile) = ctx.store.edit { it[K.accel] = d.accelMps2; it[K.brake] = d.brakeMps2; it[K.drvTrips] = d.trips }
     suspend fun setAskStructures(v: Boolean) = ctx.store.edit { it[K.askStructures] = v }
+    suspend fun setVehicle(v: String) = ctx.store.edit { it[K.vehicle] = if (v == "MOTORCYCLE") v else "CAR" }
     suspend fun setTollClass(v: Int) = ctx.store.edit { it[K.tollClass] = v.coerceIn(1, 5) }
     suspend fun setSyncStatus(v: String) = ctx.store.edit { it[K.syncStatus] = v }
     suspend fun setCar(shape: String, colour: Int) = ctx.store.edit { it[K.carShape] = shape; it[K.carColour] = colour }

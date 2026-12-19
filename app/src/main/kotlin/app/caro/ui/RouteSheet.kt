@@ -126,6 +126,14 @@ fun RouteSheet(vm: MainViewModel, plan: PlanUi, mode: RouteMode, prefs: Personal
                     leadingIcon = { Icon(Icons.Filled.Speed, null, Modifier.size(18.dp)) })
                 IconButton(onClick = { showPrefs = !showPrefs }) { Icon(Icons.Filled.Tune, "Preferences") }
             }
+            plan.result?.let { res ->
+                val note = listOfNotNull(
+                    res.rainNote?.let { "🌧 $it. Ride carefully." },
+                    if (res.carRoutes) "🏍 Couldn't find a motorcycle route on the phone yet, so these are car routes." else null,
+                ).joinToString("  ")
+                if (note.isNotEmpty()) Text(note, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium,
+                    color = Color(0xFF1565C0), modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp))
+            }
             SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)) {
                 RouteMode.entries.forEachIndexed { i, m ->
                     SegmentedButton(selected = mode == m, onClick = { vm.setMode(m) }, shape = SegmentedButtonDefaults.itemShape(i, RouteMode.entries.size)) {
@@ -276,6 +284,7 @@ fun RouteCard(i: Int, r: RankedRoute, selected: Boolean, onClick: () -> Unit, wh
                 val toll = e.toll
                 when {
                     // Some plazas on the route aren't in the price list (open-system highways): show the known part with "+".
+                    toll != null && toll.free -> Tag("No toll (motorcycle)", Color(0xFF2E7D32))
                     toll != null -> Tag("Toll RM ${"%.2f".format(toll.rm)}" + (if (e.tollPlazas > toll.plazasPriced) "+" else ""), Color(0xFF6D4C41))
                     e.tollPlazas > 0 -> Tag("${e.tollPlazas} toll plaza${if (e.tollPlazas > 1) "s" else ""}", Color(0xFF6D4C41))
                 }

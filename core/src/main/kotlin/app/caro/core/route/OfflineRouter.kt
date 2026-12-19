@@ -35,7 +35,7 @@ class RoadGraph(buffer: ByteBuffer) {
     init {
         require(b.capacity() >= 32 && b.get(0) == 'C'.code.toByte() && b.get(1) == 'A'.code.toByte() &&
             b.get(2) == 'R'.code.toByte() && b.get(3) == 'G'.code.toByte()) { "not a CARO road graph" }
-        require(b.getInt(4) == VERSION) { "unsupported road graph version ${b.getInt(4)}" }
+        require(b.getInt(4) in 3..VERSION) { "unsupported road graph version ${b.getInt(4)}" }
         nodeCount = b.getInt(8); edgeCount = b.getInt(12); geomCount = b.getInt(16); nameCount = b.getInt(20)
         val nameBytes = b.getInt(24); cellCount = b.getInt(28); banCount = b.getInt(32)
         val n = nodeCount; val m = edgeCount
@@ -65,7 +65,13 @@ class RoadGraph(buffer: ByteBuffer) {
     fun timeS(e: Int) = b.getFloat(oTime + 4 * e).toDouble()
     fun distM(e: Int) = b.getFloat(oDist + 4 * e).toDouble()
     internal fun clsRaw(e: Int) = b.get(oCls + e).toInt() and 0xff
-    fun cls(e: Int) = clsRaw(e) and 0x3f
+    /** Road class code (1 motorway ... 14 service, 15 motorcycle track). */
+    fun cls(e: Int) = clsRaw(e) and 0x0f
+    /** Cars may not use it (motorcycle-only lane, path or back lane). Format v4. */
+    fun noCars(e: Int) = clsRaw(e) and 0x20 != 0
+    /** Motorcycles may not use it (motorcycle=no, e.g. some tunnels and elevated highways). Format v4. */
+    fun noMotorcycles(e: Int) = clsRaw(e) and 0x10 != 0
+    fun allows(e: Int, v: Vehicle) = if (v == Vehicle.MOTORCYCLE) !noMotorcycles(e) else !noCars(e)
     fun toll(e: Int) = clsRaw(e) and 0x40 != 0
     fun roundabout(e: Int) = clsRaw(e) and 0x80 != 0
     /** Signposted speed limit in km/h, 0 when the map doesn't say. */
@@ -111,7 +117,7 @@ class RoadGraph(buffer: ByteBuffer) {
     }
 
     companion object {
-        const val VERSION = 3
+        const val VERSION = 4
         private const val HEADER = 40
         const val CELL_DEG = 0.01
         fun banKey(a: Int, via: Int, c: Int): Long = (a.toLong() shl 42) or (via.toLong() shl 21) or c.toLong()
@@ -301,9 +307,13 @@ class OfflineRouter(private val g: RoadGraph) {
      * plus up to [alternatives] other ways when there are no via points.
      */
     @Synchronized
-    fun route(points: List<LatLng>, alternatives: Int = 2, exclude: Set<String> = emptySet(), startBearing: Double? = null): List<CandidateRoute> {
+    fun route(
+        points: List<LatLng>, alternatives: Int = 2, exclude: Set<String> = emptySet(), startBearing: Double? = null,
+        vehicle: Vehicle = Vehicle.CAR,
+    ): List<CandidateRoute> {
         require(points.size >= 2)
-        val allowed: (Int) -> Boolean = { e -> !("toll" in exclude && g.toll(e)) && !("motorway" in exclude && g.motorway(e)) }
+        this.vehicle = vehicle
+        val allowed: (Int) -> Boolean = { e -> g.allows(e, vehicle) && !("toll" in exclude && g.toll(e)) && !("motorway" in exclude && g.motorway(e)) }
         if (points.size > 2) {
             val legs = ArrayList<Path>()
             for (i in 0 until points.size - 1) {
@@ -330,6 +340,25 @@ class OfflineRouter(private val g: RoadGraph) {
         return found.mapIndexed { i, p -> build(listOf(p), "$SOURCE-$i") }
     }
 
+    private var vehicle = Vehicle.CAR
+
+    /** Whether the loaded network has a road near p (so a route from or to it can be found here). */
+    fun covers(p: LatLng): Boolean = g.snap(p, 500.0).isNotEmpty()
+
+    /**
+     * Seconds to ride edge e. Cars: the built drive time. Motorcycles filter past queues in town and use their own
+     * lanes, so town roads count a little faster for them; open highways stay the same.
+     */
+    private fun cost(e: Int): Double {
+        val t = g.timeS(e)
+        if (vehicle != Vehicle.MOTORCYCLE) return t
+        return when {
+            g.noCars(e) -> t * 0.9
+            g.cls(e) in 5..13 -> t * 0.9
+            else -> t
+        }
+    }
+
     /** One leg: start point, where it joins the network, edges driven, where it leaves the network, end point. */
     private class Path(
         val start: LatLng, val startSnap: RoadGraph.Snap, val edges: List<Int>, val endSnap: RoadGraph.Snap, val end: LatLng,
@@ -346,7 +375,7 @@ class OfflineRouter(private val g: RoadGraph) {
 
         // Same road, end further along: no search needed.
         for (s in starts) for (e in ends) if (s.edge == e.edge && e.fraction >= s.fraction) {
-            return Path(from, s, emptyList(), e, to, (e.fraction - s.fraction) * g.timeS(s.edge))
+            return Path(from, s, emptyList(), e, to, (e.fraction - s.fraction) * cost(s.edge))
         }
 
         // Edge-based A*: a label is "arrived at the end of edge e", so turn bans and turn costs can be applied
@@ -356,7 +385,7 @@ class OfflineRouter(private val g: RoadGraph) {
         val heap = MinHeap()
         val startOf = HashMap<Int, RoadGraph.Snap>()
         for ((i, s) in starts.withIndex()) {
-            val t = (1 - s.fraction) * g.timeS(s.edge) * (penalty[s.edge] ?: 1.0) + i * 5.0 + s.offsetM / 5.0
+            val t = (1 - s.fraction) * cost(s.edge) * (penalty[s.edge] ?: 1.0) + i * 5.0 + s.offsetM / 5.0
             if (t < st.best(s.edge)) {
                 st.set(s.edge, t, -1); startOf[s.edge] = s
                 heap.push(s.edge, t + h(g.to(s.edge), target))
@@ -365,7 +394,7 @@ class OfflineRouter(private val g: RoadGraph) {
         // Finish: from the end of a settled edge onto an end edge, then part of it.
         val finish = HashMap<Int, MutableList<Pair<RoadGraph.Snap, Double>>>()
         for ((i, e) in ends.withIndex()) {
-            finish.getOrPut(g.from(e.edge)) { ArrayList() } += e to (e.fraction * g.timeS(e.edge) * (penalty[e.edge] ?: 1.0) + i * 5.0 + e.offsetM / 5.0)
+            finish.getOrPut(g.from(e.edge)) { ArrayList() } += e to (e.fraction * cost(e.edge) * (penalty[e.edge] ?: 1.0) + i * 5.0 + e.offsetM / 5.0)
         }
         var bestTotal = Double.MAX_VALUE
         var bestLast = -1
@@ -389,7 +418,7 @@ class OfflineRouter(private val g: RoadGraph) {
                 if (!allowed(e2) || isUTurn(e, e2, v)) continue
                 val w = g.to(e2)
                 if (g.banned(u, v, w)) continue
-                val t = te + turnCost(e, e2, v) + g.timeS(e2) * (penalty[e2] ?: 1.0)
+                val t = te + turnCost(e, e2, v) + cost(e2) * (penalty[e2] ?: 1.0)
                 if (t < st.best(e2)) {
                     st.set(e2, t, e)
                     heap.push(e2, t + h(w, target))
@@ -405,7 +434,7 @@ class OfflineRouter(private val g: RoadGraph) {
         val edges = chain.drop(1)
         val end = bestEnd!!
         // Real time, without the alternative-search penalty.
-        var time = (1 - start.fraction) * g.timeS(start.edge) + edges.sumOf { g.timeS(it) } + end.fraction * g.timeS(end.edge)
+        var time = (1 - start.fraction) * cost(start.edge) + edges.sumOf { cost(it) } + end.fraction * cost(end.edge)
         var prev = start.edge
         for (x in edges + end.edge) { time += turnCost(prev, x, g.from(x)); prev = x }
         return Path(from, start, edges, end, to, time)
@@ -492,7 +521,7 @@ class OfflineRouter(private val g: RoadGraph) {
         val cum = DoubleArray(geometry.size)
         for (i in 1 until geometry.size) cum[i] = cum[i - 1] + Geo.distanceM(geometry[i - 1], geometry[i])
         val total = cum.last()
-        val speedAt = { i: Int -> val e = edgeAt[i]; val d = g.distM(e); if (d > 0) g.timeS(e) / d else 0.1 }
+        val speedAt = { i: Int -> val e = edgeAt[i]; val d = g.distM(e); if (d > 0) cost(e) / d else 0.1 }
         fun bearingOut(i: Int) = Geo.bearingDeg(geometry[i], geometry[(i + 1).coerceAtMost(geometry.size - 1)])
         fun bearingIn(i: Int) = Geo.bearingDeg(geometry[(i - 1).coerceAtLeast(0)], geometry[i])
 

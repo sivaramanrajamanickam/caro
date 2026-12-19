@@ -290,7 +290,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val legs = p.legs.mapIndexedNotNull { k, leg ->
             val chosen = leg.ranked.getOrNull(p.selectedPerLeg.getOrElse(k) { 0 }) ?: return@mapIndexedNotNull null
             val d = stops.getOrNull(k) ?: return@mapIndexedNotNull null
-            app.caro.engine.NavigationController.Leg(chosen, leg.ranked, d.position, d.name)
+            app.caro.engine.NavigationController.Leg(chosen, leg.ranked, d.position, d.name, leg.rainNote)
         }
         viewModelScope.launch {
             val s = c.settings.current()
@@ -354,6 +354,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
     fun skipStructureQuestions() = c.structures.skipAll()
     fun setTollClass(v: Int) = viewModelScope.launch { c.settings.setTollClass(v) }
+    fun setVehicle(v: String) = viewModelScope.launch { c.settings.setVehicle(v) }
     fun setAskStructures(v: Boolean) = viewModelScope.launch { c.settings.setAskStructures(v); if (!v) c.structures.skipAll() }
 
     /** Sends last time's crash report to the shared database (kept for retry if offline). */

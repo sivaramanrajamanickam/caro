@@ -261,3 +261,21 @@ The app (optional, Settings) downloads it with WorkManager (Wi-Fi only by defaul
   places each plaza by matching names to OSM toll booths → `tolls-my.json.gz`. `core/score/TollPricing` finds the plazas
   a route passes (booth within 40 m), and per highway prices each entry with the farthest exit that has a rate. Only
   closed-system highways are in that dataset (PLUS, LPT1, LEKAS, SDE, SKVE, WCE); others show "RM x+".
+
+## Motorcycle mode (Dec 2026)
+
+- Settings > Vehicle: Car or Motorcycle (`Settings.vehicle`). Motorcycle shows a rider icon (`CarShape.MOTORCYCLE`).
+- Road network format v4 (`routing/build_graph.py`): the class byte's low 4 bits are the road class; 0x10 = no
+  motorcycles (motorcycle=no, e.g. SMART tunnel), 0x20 = no cars. Riders also get back lanes (service=alley) and
+  paths/tracks tagged motorcycle=yes/designated (class 15, 20 km/h). The phone reads v3 and v4.
+- Routing: the public OSRM server is car-only, so motorcycle routes are found on the phone
+  (`OfflineRouter.route(..., vehicle = MOTORCYCLE)`) over the tiles around the server's car route
+  (`RoutingRepository.prepareCorridor`). Town roads and motorcycle-only ways cost 10% less (filtering past queues).
+  If no motorcycle route is found, car routes are shown with a note.
+- Learning: rider trips are journeys with mode prefix `MOTO_`; their learned times go to `segment_stats` origin "moto"
+  (used only in motorcycle mode) and are never uploaded, so car traffic data stays clean. No calibration/driving
+  profile or shortcut learning from rides.
+- Tolls: motorcycles are toll-free on Malaysian highways and both Penang bridges (since 2019): route cards say
+  "No toll (motorcycle)".
+- Rain: in motorcycle mode, weather at the start, middle and end of the best route; a note on the route list and in
+  the spoken start ("Rain near your destination. Ride carefully.").

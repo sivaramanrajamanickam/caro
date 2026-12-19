@@ -47,7 +47,8 @@ class TollTable(val highways: Map<Int, String>, val plazas: List<PricedPlaza>, p
 }
 
 /** What a route costs in tolls. [plazasPriced] plazas were matched to a price; the rest of the route's plazas weren't. */
-data class TollPrice(val sen: Int, val plazasPriced: Int, val legs: List<String>) {
+/** [free]: toll roads on the route, but this vehicle pays nothing (motorcycles). */
+data class TollPrice(val sen: Int, val plazasPriced: Int, val legs: List<String>, val free: Boolean = false) {
     val rm: Double get() = sen / 100.0
 }
 

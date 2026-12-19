@@ -63,6 +63,19 @@ fun SettingsScreen(vm: MainViewModel, onBack: () -> Unit) {
     var confirmDelete by remember { mutableStateOf(false) }
     Scaffold(topBar = { TopAppBar(title = { Text("Settings") }, navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } }) }) { pad ->
         Column(Modifier.widthIn(max = 760.dp).fillMaxSize().padding(pad).verticalScroll(rememberScrollState()).padding(horizontal = 18.dp)) {
+            Section("Vehicle")
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf("CAR" to "🚗  Car", "MOTORCYCLE" to "🏍  Motorcycle").forEach { (k, l) ->
+                    androidx.compose.material3.FilterChip(selected = s.vehicle == k, onClick = { vm.setVehicle(k) }, label = { Text(l) })
+                }
+            }
+            Text(if (s.motorcycle)
+                "Routes use motorcycle lanes, back lanes and tracks open to motorcycles, and keep off roads closed to them (such as the SMART tunnel). " +
+                    "They are worked out on the phone from the road network around your trip (a few MB, downloaded once). " +
+                    "Motorcycles ride toll-free. Your rides learn separately from car trips and stay on this phone. You'll hear a warning when rain is falling on your route."
+            else "Cars use the normal route server, with learned traffic shared anonymously if you allow it.",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp))
+
             Section("Appearance")
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf("auto" to "Auto (follow phone)", "day" to "Day", "night" to "Night").forEach { (k, l) ->
@@ -70,8 +83,10 @@ fun SettingsScreen(vm: MainViewModel, onBack: () -> Unit) {
                 }
             }
 
-            Text("Your car on the map", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 6.dp))
-            CarPicker(s.carShape, s.carColour) { shape, colour -> vm.setCar(shape, colour) }
+            Text(if (s.motorcycle) "Your motorcycle on the map" else "Your car on the map", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 6.dp))
+            CarPicker(if (s.motorcycle) CarShape.MOTORCYCLE.name else s.carShape, s.carColour, motorcycle = s.motorcycle) { shape, colour ->
+                vm.setCar(if (s.motorcycle) s.carShape else shape, colour)
+            }
 
             Text("Screen rotation", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 6.dp))
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -144,6 +159,8 @@ fun SettingsScreen(vm: MainViewModel, onBack: () -> Unit) {
             Toggle("After a trip, ask about flyovers the map may be missing (shows for up to a minute)", s.askStructures, vm::setAskStructures)
 
             Section("Toll prices")
+            if (s.motorcycle) Text("Motorcycle mode: motorcycles ride free on Malaysian toll roads and bridges, so routes show \"No toll\".",
+                style = MaterialTheme.typography.bodySmall, fontWeight = androidx.compose.ui.text.font.FontWeight.Medium)
             Text("Official LLM rates for PLUS, LPT1, LEKAS, SDE, SKVE and WCE, priced from where you enter to where you exit. " +
                 "Highways with a flat toll at each plaza (most Klang Valley ones) aren't in the official price list yet: routes there show \"+\".",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -296,7 +313,7 @@ private fun SosSettingsPanel(vm: MainViewModel, sos: app.caro.data.SosSettings) 
 
 /** Car shape chips, colour swatches and a live preview of the map icon. */
 @androidx.compose.runtime.Composable
-private fun CarPicker(shape: String, colour: Int, onPick: (String, Int) -> Unit) {
+private fun CarPicker(shape: String, colour: Int, motorcycle: Boolean = false, onPick: (String, Int) -> Unit) {
     val density = androidx.compose.ui.platform.LocalDensity.current.density
     val current = CarShape.of(shape)
     Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -305,8 +322,8 @@ private fun CarPicker(shape: String, colour: Int, onPick: (String, Int) -> Unit)
             androidx.compose.foundation.Image(img, contentDescription = "Car preview", modifier = Modifier.padding(4.dp))
         }
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                CarShape.entries.forEach { sh ->
+            if (!motorcycle) Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                CarShape.cars.forEach { sh ->
                     androidx.compose.material3.FilterChip(selected = current == sh, onClick = { onPick(sh.name, colour) }, label = { Text(sh.label) })
                 }
             }

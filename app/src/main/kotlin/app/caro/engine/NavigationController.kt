@@ -56,6 +56,9 @@ data class DriveUi(
     val speedLimitKmh: Int? = null,
 )
 
+/** Journey mode prefix for motorcycle trips (e.g. "MOTO_FASTEST"), so they learn apart from car trips. */
+const val MOTO_PREFIX = "MOTO_"
+
 /**
  * The live drive: follows GPS, raises pre-alerts, re-checks 3+ routes at each upcoming junction,
  * recalculates immediately when the driver leaves the route, and records every fix for learning.
@@ -119,7 +122,7 @@ class NavigationController(
     @Volatile var levelProbe: ((Double, Double, Double, Double) -> List<app.caro.core.nav.RoadPiece>)? = null
     private var lastPos: LatLng? = null
 
-    data class Leg(val chosen: RankedRoute, val all: List<RankedRoute>, val destination: LatLng, val name: String)
+    data class Leg(val chosen: RankedRoute, val all: List<RankedRoute>, val destination: LatLng, val name: String, val rainNote: String? = null)
 
     private val pendingLegs = ArrayDeque<Leg>()
     private var currentMode: RouteMode = RouteMode.FASTEST
@@ -174,8 +177,10 @@ class NavigationController(
         val e = leg.chosen.evaluation
         activate(e)
         scope.launch(Dispatchers.IO) {
+            // Rider trips are marked so they learn apart from car trips (and aren't shared into car traffic).
+            val prefix = if (settings.current().motorcycle) MOTO_PREFIX else ""
             db.journeys().upsert(JourneyEntity(id, System.currentTimeMillis(), null, e.route.geometry.first().lat, e.route.geometry.first().lon,
-                leg.destination.lat, leg.destination.lon, leg.name, currentMode.name, e.route.id, e.predictedS, e.p10S, e.p90S,
+                leg.destination.lat, leg.destination.lon, leg.name, prefix + currentMode.name, e.route.id, e.predictedS, e.p10S, e.p90S,
                 app.caro.core.geo.Geo.encodePolyline(e.route.geometry), weather = currentWeather))
             db.journeys().insertCandidates(leg.all.map { r ->
                 CandidateEntity(id, r.evaluation.route.id, r.evaluation.route.source, r.rank, r.evaluation.predictedS, r.evaluation.p10S, r.evaluation.p90S,
@@ -187,7 +192,7 @@ class NavigationController(
             recordedKm = if (first) 0.0 else prev.recordedKm, stopsLeft = pendingLegs.size)
         val via = e.route.mainRoads(1).firstOrNull()?.let { "Via $it. " } ?: ""
         speak(Alert("start$id", AlertKind.MANEUVER_FAR, (if (first) "Starting route. " else "Next stop: ${leg.name}. ") + via +
-            "About ${(e.predictedS / 60).toInt().coerceAtLeast(1)} minutes."))
+            "About ${(e.predictedS / 60).toInt().coerceAtLeast(1)} minutes." + (leg.rainNote?.let { " $it. Ride carefully." } ?: "")))
     }
 
     /** Closes the current leg's journey record (for learning) without stopping GPS. */
@@ -208,8 +213,9 @@ class NavigationController(
         val id = UUID.randomUUID().toString()
         journeyId = id; destination = null; tracker = null; planner = null; scheduler = null
         scope.launch(Dispatchers.IO) {
+            val prefix = if (settings.current().motorcycle) MOTO_PREFIX else ""
             db.journeys().upsert(JourneyEntity(id, System.currentTimeMillis(), null, origin?.lat ?: 0.0, origin?.lon ?: 0.0,
-                null, null, null, "RECORD_ONLY", null, null, null, null, null, weather = weather))
+                null, null, null, prefix + "RECORD_ONLY", null, null, null, null, null, weather = weather))
         }
         _ui.value = DriveUi(DriveMode.RECORDING, startedMs = System.currentTimeMillis())
         TrackingService.start(ctx, recordOnly = true)

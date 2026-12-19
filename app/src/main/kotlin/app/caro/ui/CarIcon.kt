@@ -11,8 +11,12 @@ import android.graphics.Shader
 
 /** Car body shapes for the map icon, seen from above (nose pointing up). */
 enum class CarShape(val label: String) {
-    DOT("Blue dot"), SEDAN("Sedan"), HATCH("Hatchback"), SUV("SUV"), MPV("MPV"), PICKUP("Pickup");
-    companion object { fun of(k: String?) = entries.firstOrNull { it.name == k } ?: SEDAN }
+    DOT("Blue dot"), SEDAN("Sedan"), HATCH("Hatchback"), SUV("SUV"), MPV("MPV"), PICKUP("Pickup"), MOTORCYCLE("Motorcycle");
+    companion object {
+        fun of(k: String?) = entries.firstOrNull { it.name == k } ?: SEDAN
+        /** Shapes offered for cars (the motorcycle comes with motorcycle mode). */
+        val cars get() = entries.filter { it != MOTORCYCLE }
+    }
 }
 
 /** Paint colours offered in Settings (name to ARGB). */
@@ -28,6 +32,7 @@ val CarColours = listOf(
  */
 object CarIcon {
     fun bitmap(shape: CarShape, colour: Int, density: Float): Bitmap {
+        if (shape == CarShape.MOTORCYCLE) return motorcycle(colour, density)
         val w = (34 * density).toInt(); val h = (64 * density).toInt()
         val bmp = Bitmap.createBitmap(w + (12 * density).toInt(), h + (12 * density).toInt(), Bitmap.Config.ARGB_8888)
         val c = Canvas(bmp)
@@ -69,7 +74,7 @@ object CarIcon {
             CarShape.SUV -> listOf(13f, 21f, 54f, 58f)
             CarShape.MPV -> listOf(11f, 20f, 55f, 59f)
             CarShape.PICKUP -> listOf(13f, 21f, 33f, 36f)
-            CarShape.DOT -> listOf(15f, 24f, 45f, 51f)
+            CarShape.DOT, CarShape.MOTORCYCLE -> listOf(15f, 24f, 45f, 51f)
         }
         val ins = bodyW + 4f
         c.drawPath(trapezoid(r(ins, wsTop, 34 - ins, wsBottom), 3f * d), p)
@@ -101,6 +106,65 @@ object CarIcon {
         p.color = Color.parseColor("#E53935")
         c.drawRoundRect(r(bodyW + 3f, bodyBottom - 3f, bodyW + 9f, bodyBottom - 1f), d, d, p)
         c.drawRoundRect(r(25 - bodyW, bodyBottom - 3f, 31 - bodyW, bodyBottom - 1f), d, d, p)
+        return bmp
+    }
+
+    /** A rider on a motorcycle seen from above (front up): tyres, tank in the chosen colour, seat, rider and helmet. */
+    private fun motorcycle(colour: Int, density: Float): Bitmap {
+        val d = density
+        val bmp = Bitmap.createBitmap((46 * d).toInt(), (76 * d).toInt(), Bitmap.Config.ARGB_8888)
+        val c = Canvas(bmp)
+        val ox = 6 * d; val oy = 6 * d
+        fun r(l: Float, t: Float, rr: Float, b: Float) = RectF(ox + l * d, oy + t * d, ox + rr * d, oy + b * d)
+        val p = Paint(Paint.ANTI_ALIAS_FLAG)
+        val light = blend(colour, Color.WHITE, 0.30f); val dark = blend(colour, Color.BLACK, 0.30f)
+
+        // Shadow
+        p.color = Color.argb(70, 0, 0, 0)
+        c.drawRoundRect(r(9.5f, 3f, 25.5f, 64.5f), 7 * d, 7 * d, p)
+        // Tyres
+        p.color = Color.parseColor("#1B1E22")
+        c.drawRoundRect(r(14f, 1f, 20f, 15f), 3 * d, 3 * d, p)
+        c.drawRoundRect(r(13.5f, 47f, 20.5f, 63f), 3.5f * d, 3.5f * d, p)
+        // Front mudguard and headlight
+        p.color = colour
+        c.drawRoundRect(r(13.5f, 4f, 20.5f, 12f), 3 * d, 3 * d, p)
+        p.color = Color.parseColor("#FFF6D0")
+        c.drawOval(r(14.5f, 9.5f, 19.5f, 13.5f), p)
+        // Handlebar with grips and mirrors
+        p.color = Color.parseColor("#3A4048")
+        c.drawRoundRect(r(4f, 15f, 30f, 17f), d, d, p)
+        p.color = Color.parseColor("#1B1E22")
+        c.drawRoundRect(r(3f, 14.5f, 7f, 17.5f), d, d, p); c.drawRoundRect(r(27f, 14.5f, 31f, 17.5f), d, d, p)
+        p.color = Color.parseColor("#9AA3AD")
+        c.drawOval(r(2f, 11f, 6f, 14f), p); c.drawOval(r(28f, 11f, 32f, 14f), p)
+        // Body / tank, shaded across so it reads as 3D
+        p.shader = LinearGradient(ox + 9 * d, 0f, ox + 25 * d, 0f, intArrayOf(dark, light, colour, dark), floatArrayOf(0f, 0.35f, 0.65f, 1f), Shader.TileMode.CLAMP)
+        c.drawRoundRect(r(10f, 16f, 24f, 52f), 6 * d, 6 * d, p)
+        p.shader = null
+        p.style = Paint.Style.STROKE; p.strokeWidth = 1.1f * d; p.color = blend(colour, Color.BLACK, 0.45f)
+        c.drawRoundRect(r(10f, 16f, 24f, 52f), 6 * d, 6 * d, p)
+        p.style = Paint.Style.FILL
+        // Seat
+        p.color = Color.parseColor("#26292E")
+        c.drawRoundRect(r(12f, 36f, 22f, 52f), 4 * d, 4 * d, p)
+        // Rider: arms to the grips, shoulders, helmet with visor
+        p.color = Color.parseColor("#2F3A4A")
+        p.strokeWidth = 3.2f * d; p.strokeCap = Paint.Cap.ROUND; p.style = Paint.Style.STROKE
+        c.drawLine(ox + 9.5f * d, oy + 29f * d, ox + 5.5f * d, oy + 17f * d, p)
+        c.drawLine(ox + 24.5f * d, oy + 29f * d, ox + 28.5f * d, oy + 17f * d, p)
+        p.style = Paint.Style.FILL
+        c.drawRoundRect(r(7.5f, 27f, 26.5f, 39f), 6 * d, 6 * d, p)
+        p.color = Color.parseColor("#ECEFF3")
+        c.drawCircle(ox + 17 * d, oy + 30 * d, 6.2f * d, p)
+        p.style = Paint.Style.STROKE; p.strokeWidth = 0.9f * d; p.color = Color.parseColor("#7D8790")
+        c.drawCircle(ox + 17 * d, oy + 30 * d, 6.2f * d, p)
+        p.style = Paint.Style.FILL
+        p.color = Color.parseColor("#22313F")
+        c.drawArc(r(11.6f, 24.6f, 22.4f, 35.4f), 200f, 140f, false, p)
+        // Tail light
+        p.color = Color.parseColor("#E53935")
+        c.drawRoundRect(r(14f, 52f, 20f, 54f), d, d, p)
         return bmp
     }
 

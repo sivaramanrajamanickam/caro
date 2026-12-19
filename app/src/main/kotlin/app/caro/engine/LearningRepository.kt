@@ -63,6 +63,10 @@ class LearningRepository(
         val matched = osrm.match(fixes)   // needs network; WorkManager retries when offline
         if (matched.isEmpty()) { db.journeys().upsert(j.copy(status = "PROCESSED", actualS = actualS, note = "Could not match GPS to roads")); return }
 
+        // Rider trips learn into their own table rows ("moto") and stay on the phone: bikes filter through jams, so
+        // their times would make cars' traffic look falsely fast.
+        val moto = j.mode.startsWith(MOTO_PREFIX)
+        val origin = if (moto) "moto" else "local"
         val time = routing.timeContext()
         val predictor = SegmentPredictor(time, driving = s.driving)
         val pipeline = LearningPipeline(predictor, time)
@@ -73,7 +77,7 @@ class LearningRepository(
         for (m in matched) {
             distance += m.distanceM
             val ids = m.segments.map { it.id }
-            val stats = ids.chunked(500).flatMap { db.learning().stats(it) }.filter { it.origin == "local" }.groupBy { it.segmentId }
+            val stats = ids.chunked(500).flatMap { db.learning().stats(it) }.filter { it.origin == origin }.groupBy { it.segmentId }
             val since = fixes.first().timeMs - 3_600_000L
             val recent = db.learning().recentOn(ids, since).filter { it.journeyId != j.id }
             val seen = ids.associateWith { db.learning().seenCount(it) > 0 }
@@ -85,8 +89,8 @@ class LearningRepository(
                 override fun driverHasSeen(segmentId: String) = seen[segmentId] == true
             }
             val res = pipeline.process(m, fixes, j.id, s.driverId, cal, store) { condition }
-            cal = res.calibration
-            db.learning().upsertStats(res.statUpdates.map { it.toEntity("local") })
+            if (!moto) cal = res.calibration
+            db.learning().upsertStats(res.statUpdates.map { it.toEntity(origin) })
             res.evidence.forEach { e ->
                 val t = e.traversal; val k = time.keyOf(t.entryMs)
                 rows += TraversalEntity(journeyId = j.id, segmentId = t.segmentId, roadName = t.segment.roadName, entryMs = t.entryMs, exitMs = t.exitMs,
@@ -94,16 +98,18 @@ class LearningRepository(
                     lengthM = t.segment.lengthM, quality = t.quality, condition = e.update.stat.condition.name, z = e.verdict.z,
                     plausibility = e.verdict.plausibility.name, independentDrivers = e.corroboration.independentDrivers,
                     corroborated = e.corroboration.corroborated, weight = e.update.weight, accepted = e.update.accepted,
-                    dayKey = k.dayKey, bucket = k.bucket, modelVersion = Layer5Consensus.MODEL_VERSION)
+                    dayKey = k.dayKey, bucket = k.bucket, modelVersion = Layer5Consensus.MODEL_VERSION, uploaded = moto)
             }
         }
         db.learning().insertTraversals(rows)
-        settings.setCalibration(cal)
-        settings.setDriving(s.driving.update(fixes))   // learn acceleration / braking from this trip
+        if (!moto) {
+            settings.setCalibration(cal)
+            settings.setDriving(s.driving.update(fixes))   // learn acceleration / braking from this trip (cars only)
+        }
 
         // Shortcut: the driver's own path beat (or matched) CARO's prediction for its suggested route.
         val main = matched.maxBy { it.distanceM }
-        if (j.predictedS != null && j.selectedCandidate != null && j.mode != "RECORD_ONLY") {
+        if (!moto && j.predictedS != null && j.selectedCandidate != null && !j.mode.endsWith("RECORD_ONLY")) {
             val planned = db.journeys().candidates(j.id).firstOrNull { it.selected }?.segmentIds?.split(',')?.toSet().orEmpty()
             val mine = matched.flatMap { m -> m.segments.map { it.id } }.toSet()
             val overlap = if (planned.isEmpty()) 1.0 else mine.count { it in planned }.toDouble() / planned.size

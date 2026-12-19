@@ -41,6 +41,10 @@ data class PlanResult(
     val computedMs: Long,
     /** Found on the phone (no internet): no live traffic, roads from the downloaded strip only. */
     val offline: Boolean = false,
+    /** Motorcycle mode only: where rain is falling along the best route, e.g. "Rain near your destination". */
+    val rainNote: String? = null,
+    /** Motorcycle mode only: the phone couldn't find a motorcycle route, so these are car routes. */
+    val carRoutes: Boolean = false,
 )
 
 fun SegmentStatEntity.toBucket() = BucketStat(segmentId, dayKey, bucket, runCatching { Condition.valueOf(condition) }.getOrDefault(Condition.NORMAL),
@@ -70,12 +74,35 @@ class RoutingRepository(
     @Volatile var isOnline: () -> Boolean = { true }
     @Volatile private var lastServerTryMs = 0L
     @Volatile private var usedOffline = false
+    @Volatile private var usedCarFallback = false
+    /** Downloads and loads the road network around a trip between these points; set by the app container. */
+    @Volatile var prepareCorridor: (suspend (List<LatLng>) -> Unit)? = null
+
+    /**
+     * Motorcycle routes are found on the phone (the public route server only knows cars), over the road network
+     * downloaded around the trip. When that can't give a route, the server's car route is used instead.
+     */
+    private suspend fun fetchMotorcycle(points: List<LatLng>, alternatives: Int, exclude: Set<String>, bearing: Double?): List<CandidateRoute> {
+        suspend fun onPhone(): List<CandidateRoute> {
+            val local = offlineRouter?.invoke() ?: return emptyList()
+            return withContext(Dispatchers.Default) {
+                runCatching { local.route(points, alternatives, exclude, bearing, app.caro.core.route.Vehicle.MOTORCYCLE) }.getOrDefault(emptyList())
+            }
+        }
+        var r = onPhone()
+        if (r.isEmpty()) { runCatching { prepareCorridor?.invoke(points) }; r = onPhone() }
+        if (r.isNotEmpty()) { if (!isOnline()) usedOffline = true; return r }
+        usedCarFallback = true
+        return osrm.route(points, alternatives, exclude, bearing)
+    }
 
     /**
      * Routes from the server, or from the phone when there is no internet. While offline it still tries the server
      * once a minute, so a returning signal is noticed even if the phone thought it was offline.
      */
-    private suspend fun fetchRoutes(points: List<LatLng>, alternatives: Int, exclude: Set<String>, bearing: Double?): List<CandidateRoute> {
+    private suspend fun fetchRoutes(points: List<LatLng>, alternatives: Int, exclude: Set<String>, bearing: Double?,
+                                    vehicle: app.caro.core.route.Vehicle = app.caro.core.route.Vehicle.CAR): List<CandidateRoute> {
+        if (vehicle == app.caro.core.route.Vehicle.MOTORCYCLE) return fetchMotorcycle(points, alternatives, exclude, bearing)
         val local = offlineRouter?.invoke()
         val now = System.currentTimeMillis()
         suspend fun onPhone(cause: Exception?): List<CandidateRoute> {
@@ -104,7 +131,7 @@ class RoutingRepository(
     }
 
     /** Local + shared statistics and live state for these segments, in one batch. */
-    suspend fun knowledge(ids: Collection<String>, driverHash: String?, online: Boolean = true): Pair<Map<String, Pair<SegmentHistory?, LiveState?>>, Pair<Int, Int>> = withContext(Dispatchers.IO) {
+    suspend fun knowledge(ids: Collection<String>, driverHash: String?, online: Boolean = true, motorcycle: Boolean = false): Pair<Map<String, Pair<SegmentHistory?, LiveState?>>, Pair<Int, Int>> = withContext(Dispatchers.IO) {
         val list = ids.toList()
         // Refresh shared consensus at most every 6 hours per segment (cheap, cached in Room).
         if (online && supabase.configured && settings.current().shareAnonymous) {
@@ -114,7 +141,9 @@ class RoutingRepository(
                 db.learning().upsertStats(rows); stale.forEach { sharedFetchedAt[it] = now }
             }
         }
-        val stats = list.chunked(500).flatMap { db.learning().stats(it) }.groupBy { it.segmentId }
+        // Riders' own learned times ("moto") and drivers' ("local") are kept apart: bikes filter through jams.
+        val skip = if (motorcycle) "local" else "moto"
+        val stats = list.chunked(500).flatMap { db.learning().stats(it) }.filter { it.origin != skip }.groupBy { it.segmentId }
         val live: Map<String, LiveState> = if (online && supabase.configured && driverHash != null)
             runCatching { withTimeoutOrNull(4_000) { supabase.live(list, driverHash) } }.getOrNull().orEmpty() else emptyMap()
         val shared = stats.values.count { rows -> rows.any { it.origin == "shared" } }
@@ -123,7 +152,7 @@ class RoutingRepository(
 
     /** Driving distance from [from] (heading [bearing]) to [to], or null. Used for the cost of missing a turn. */
     suspend fun distanceFrom(from: LatLng, bearing: Double?, to: LatLng): Double? =
-        runCatching { fetchRoutes(listOf(from, to), 0, emptySet(), bearing).minOfOrNull { it.distanceM } }.getOrNull()
+        runCatching { fetchRoutes(listOf(from, to), 0, emptySet(), bearing, settings.current().routeVehicle).minOfOrNull { it.distanceM } }.getOrNull()
 
     suspend fun plan(
         origin: LatLng,
@@ -143,8 +172,15 @@ class RoutingRepository(
                 s.vias.split(';').mapNotNull { p -> p.split(',').takeIf { it.size == 2 }?.let { LatLng(it[0].toDouble(), it[1].toDouble()) } },
                 s.actualS, s.plannedS, s.trips, s.lastUsedMs)
         }, origin, destination).map { it.vias }
-        usedOffline = false
-        val gen = CandidateGenerator({ pts, alts, ex -> fetchRoutes(pts, alts, ex, startBearing) })
+        usedOffline = false; usedCarFallback = false
+        val vehicle = settings.current().routeVehicle
+        val moto = vehicle == app.caro.core.route.Vehicle.MOTORCYCLE
+        if (moto) {
+            // Make sure the road network around this trip is on the phone (quick when it already is).
+            val local = offlineRouter?.invoke()
+            if (local == null || !local.covers(origin) || !local.covers(destination)) runCatching { prepareCorridor?.invoke(listOf(origin, destination)) }
+        }
+        val gen = CandidateGenerator({ pts, alts, ex -> fetchRoutes(pts, alts, ex, startBearing, vehicle) })
         val res = gen.generate(CandidateRequest(origin, destination, wanted, exclude, shortcuts = shortcuts,
             timeBudgetMs = if (isOnline()) 9_000 else 4_000))
         val offline = usedOffline
@@ -152,7 +188,7 @@ class RoutingRepository(
         val time = timeContext()
         val predictor = SegmentPredictor(time, driving = settings.current().driving)
         val ids = res.routes.flatMap { r -> r.segments.map { it.id } }.toSet()
-        val (know, counts) = knowledge(ids, driverHash, online = !offline)
+        val (know, counts) = knowledge(ids, driverHash, online = !offline, motorcycle = moto)
         rememberSegments(res.routes)
         // Drivers' reports (accidents, jams, floods...) and usual jam spots along all candidates: extra minutes where they are.
         val all = res.routes.flatMap { it.geometry }
@@ -171,10 +207,39 @@ class RoutingRepository(
             RouteRanker.rank(res.routes.map {
                 app.caro.core.score.ReportPenalty.apply(ev.evaluate(it, departureMs, System.currentTimeMillis(), wx?.condition ?: Condition.NORMAL, know, w, paceRatio), live, spots)
                     .let { e -> if (tolls.isEmpty()) e else e.copy(tollPlazas = app.caro.core.score.ReportPenalty.tollsOn(e.route.line, tolls).size) }
-                    .let { e -> priceTable?.let { t -> e.copy(toll = runCatching { app.caro.core.score.TollPricing.price(e.route.line, t, tollClass) }.getOrNull()) } ?: e }
+                    .let { e ->
+                        when {
+                            // Motorcycles ride toll-free on Malaysian highways and both Penang bridges (since 2019).
+                            moto -> if (e.tollPlazas > 0 || e.route.segments.any { "toll" in it.classes }) e.copy(toll = app.caro.core.score.TollPrice(0, e.tollPlazas, emptyList(), free = true)) else e
+                            else -> priceTable?.let { t -> e.copy(toll = runCatching { app.caro.core.score.TollPricing.price(e.route.line, t, tollClass) }.getOrNull()) } ?: e
+                        }
+                    }
             }, mode)
         }
-        return PlanResult(ranked, wx, res.requests, res.rejected, counts.first, counts.second, System.currentTimeMillis() - t0, offline)
+        val rain = if (moto && !offline) runCatching { rainAlong(ranked.firstOrNull()?.evaluation?.route, wx) }.getOrNull() else null
+        return PlanResult(ranked, wx, res.requests, res.rejected, counts.first, counts.second, System.currentTimeMillis() - t0, offline,
+            rainNote = rain, carRoutes = moto && usedCarFallback)
+    }
+
+    /** For riders: is it raining now along the route (start, middle, end)? A short note to show and say, or null. */
+    private suspend fun rainAlong(route: CandidateRoute?, atStart: WeatherSample?): String? {
+        route ?: return null
+        val line = route.line
+        val total = line.lengthM
+        val mid = if (total > 15_000) weather.current(line.pointAt(total / 2)) else null
+        val end = if (total > 5_000) weather.current(line.pointAt(total)) else null
+        fun wet(w: WeatherSample?) = w != null && w.precipitationMm >= 0.5
+        val heavy = listOfNotNull(atStart, mid, end).any { it.precipitationMm >= 7.5 }
+        val where = when {
+            wet(atStart) && wet(end) -> "along the way"
+            wet(atStart) -> "where you start"
+            wet(mid) && wet(end) -> "on the second half"
+            wet(mid) -> "around the middle of the trip"
+            wet(end) -> "near your destination"
+            else -> return null
+        }
+        return (if (heavy) "Heavy rain " else "Rain ") + where
+    }
     }
 
     /** Orders stops (unless the driver fixed the order), then plans each leg at its own departure time. */

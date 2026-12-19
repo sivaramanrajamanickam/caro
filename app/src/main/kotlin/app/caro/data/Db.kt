@@ -121,7 +121,7 @@ data class SegmentStatEntity(
     val dayKey: Int,
     val bucket: Int,
     val condition: String,
-    val origin: String,               // "local" = this phone, "shared" = downloaded consensus
+    val origin: String,               // "local" = this phone (car), "moto" = this phone on a motorcycle, "shared" = downloaded consensus
     val weight: Double,
     val meanLog: Double,
     val m2Log: Double,
@@ -197,11 +197,11 @@ interface LearningDao {
     @Upsert suspend fun upsertMeta(m: List<SegmentMetaEntity>)
     @Query("SELECT * FROM segment_meta") suspend fun allMeta(): List<SegmentMetaEntity>
     @Query("SELECT * FROM segment_stats") suspend fun allStats(): List<SegmentStatEntity>
-    @Query("SELECT COUNT(DISTINCT segmentId) FROM segment_stats WHERE origin = 'local'") fun learnedSegments(): Flow<Int>
+    @Query("SELECT COUNT(DISTINCT segmentId) FROM segment_stats WHERE origin IN ('local', 'moto')") fun learnedSegments(): Flow<Int>
     @Query("SELECT * FROM shortcuts") suspend fun shortcuts(): List<ShortcutEntity>
     @Upsert suspend fun upsertShortcut(s: ShortcutEntity)
     @Query("DELETE FROM segment_traversals") suspend fun deleteTraversals()
-    @Query("DELETE FROM segment_stats WHERE origin = 'local'") suspend fun deleteLocalStats()
+    @Query("DELETE FROM segment_stats WHERE origin IN ('local', 'moto')") suspend fun deleteLocalStats()
     @Query("DELETE FROM shortcuts") suspend fun deleteShortcuts()
 }
 

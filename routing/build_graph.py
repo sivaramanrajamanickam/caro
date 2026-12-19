@@ -1,15 +1,16 @@
 """Builds CARO's offline road network for Peninsular Malaysia (+ Singapore) from an OpenStreetMap extract.
 
 The phone uses it to find routes when there is no internet (A* search, see core/route/OfflineRouter.kt) and to show
-speed limits. Only car roads, cut into edges between junctions, with drive times from road class / maxspeed (plus a
+speed limits. Car and motorcycle roads, cut into edges between junctions, with drive times from road class / maxspeed (plus a
 wait at each traffic light), one-way rules, turn bans, roundabouts, speed limits and road names.
-Binary, little-endian, memory-mappable (version 3):
+Binary, little-endian, memory-mappable (version 4):
 
   header  b"CARG", then 9 x int32: version, nNodes, nEdges, nGeom, nNames, namesBytes, nCells, nBans, 0
   nodes   lat[n] int32 (1e-6 deg), lon[n] int32, osm[n] int64, firstEdge[n+1] int32 (outgoing edges, CSR),
           arms[n] int8 (distinct roads meeting there, capped at 127; + padding to 4 bytes)
   edges   to[m] int32, timeS[m] float32, distM[m] float32, geomStart[m] int32, geomLen[m] int32 (len<<1 | reversed),
-          name[m] int32, cls[m] uint8 (class code | 0x40 toll | 0x80 roundabout; + padding to 4 bytes),
+          name[m] int32, cls[m] uint8 (class code 0-15 | 0x10 no motorcycles | 0x20 no cars | 0x40 toll | 0x80 roundabout;
+          + padding to 4 bytes),
           limit[m] uint8 (signed speed limit km/h, 0 = not mapped; + padding to 4 bytes)
   geom    lat[g] int32, lon[g] int32 (every edge's shape, both end points included)
   from    from[m] int32 (start junction of each edge)
@@ -37,6 +38,39 @@ CLASSES = {
     "living_street": (13, 10), "service": (14, 15),
 }
 NO_CAR = {"no", "private", "agricultural", "forestry", "delivery"}
+
+# Motorcycles. Low 4 bits of an edge's class byte are the road class; these two bits say who may NOT use it
+# (format v4). Narrow lanes, kampung tracks and motorcycle-only links are kept for riders only.
+NO_MOTO_BIT, NO_CAR_BIT = 0x10, 0x20
+MOTO_TRACK = (15, 20)   # path / track / footway that riders may use (explicit motorcycle=yes)
+MOTO_YES = {"yes", "designated", "permissive"}
+MOTO_PATHS = {"track", "path", "footway", "cycleway", "pedestrian", "bridleway"}
+
+
+def access_of(tags, hw: str, skip_service: bool = True):
+    """(class code, default km/h, car allowed, motorcycle allowed), or None when neither may use the way."""
+    moto_tag = tags.get("motorcycle", "")
+    if hw in CLASSES:
+        code, default = CLASSES[hw]
+    elif hw in MOTO_PATHS and moto_tag in MOTO_YES:
+        code, default = MOTO_TRACK
+    else:
+        return None
+    general_no = tags.get("access") in NO_CAR or tags.get("motor_vehicle") in NO_CAR
+    car = hw in CLASSES and not general_no and tags.get("motorcar") not in NO_CAR
+    if skip_service and hw == "service":
+        car = False      # driveways and car-park aisles: too many, and not for through traffic
+    if moto_tag in MOTO_YES:
+        moto = True
+    elif moto_tag in NO_CAR:
+        moto = False
+    elif hw == "service":
+        moto = not general_no and tags.get("service") == "alley"   # back lanes (lorong belakang)
+    else:
+        moto = not general_no
+    if not car and not moto:
+        return None
+    return code, default, car, moto
 
 
 SIGNAL_WAIT_S = 12.0      # average extra time at a traffic light (some green, some red)
@@ -117,9 +151,8 @@ def build(pbf: str, out: str, tile_deg: float | None = 0.2, skip_service: bool =
 
         def way(self, w):
             hw = w.tags.get("highway")
-            if hw not in CLASSES or (skip_service and hw == "service"):
-                return
-            if w.tags.get("access") in NO_CAR or w.tags.get("motor_vehicle") in NO_CAR or w.tags.get("motorcar") in NO_CAR:
+            acc = access_of(w.tags, hw, skip_service)
+            if acc is None:
                 return
             if w.tags.get("area") == "yes":
                 return
@@ -130,7 +163,11 @@ def build(pbf: str, out: str, tile_deg: float | None = 0.2, skip_service: bool =
                 ids.append(nd.ref); pts.append((nd.location.lat, nd.location.lon))
             if len(ids) < 2 or not any(SOUTH <= la <= NORTH and WEST <= lo <= EAST for la, lo in pts):
                 return
-            code, default = CLASSES[hw]
+            code, default, car_ok, moto_ok = acc
+            if not car_ok:
+                code |= NO_CAR_BIT
+            if not moto_ok:
+                code |= NO_MOTO_BIT
             name = w.tags.get("name") or w.tags.get("ref") or ""
             if w.tags.get("toll") == "yes":
                 code |= 0x40
@@ -157,7 +194,7 @@ def build(pbf: str, out: str, tile_deg: float | None = 0.2, skip_service: bool =
                 restrictions.append((kind.startswith("only_"), fr[0], via[0], to[0]))
 
     H().apply_file(pbf, locations=True)
-    print(f"{len(ways)} car roads, {len(signals)} traffic lights, {len(restrictions)} turn restrictions")
+    print(f"{len(ways)} roads ({sum(1 for w in ways if w[3] & NO_CAR_BIT)} motorcycle only, {sum(1 for w in ways if w[3] & NO_MOTO_BIT)} no motorcycles), {len(signals)} traffic lights, {len(restrictions)} turn restrictions")
 
     # Junctions: nodes shared by 2+ ways, and way ends. Edges run from junction to junction.
     node_index: dict[int, int] = {}
@@ -320,7 +357,7 @@ def write_graph(out, node_lat, node_lon, node_osm, edges, geom_lat, geom_lon, na
         f.write(b"\0" * ((to - size % to) % to))
 
     with open(out, "wb") as f:
-        f.write(b"CARG" + struct.pack("<9i", 3, n, m, len(geom_lat), len(name_list), len(names_bytes), len(keys), len(bans), 0))
+        f.write(b"CARG" + struct.pack("<9i", 4, n, m, len(geom_lat), len(name_list), len(names_bytes), len(keys), len(bans), 0))
         for arr in (node_lat, node_lon):
             f.write(arr.tobytes())
         f.write(node_osm.tobytes()); f.write(first.tobytes())

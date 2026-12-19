@@ -89,6 +89,13 @@ class AppContainer(ctx: Context) {
         it.offlineRouter = { offlineRouting.router() }
         it.tollTable = { pois.tolls }
         it.isOnline = { network.online.value }
+        // Motorcycle routing on the phone: road network around the server's car route (or the straight line when
+        // there's no server), which covers the rider's own lanes and short cuts nearby.
+        it.prepareCorridor = { pts ->
+            val online = network.online.value
+            val line = if (!online) pts else runCatching { osrm.route(pts, 0, emptySet(), null).firstOrNull()?.geometry }.getOrNull() ?: pts
+            runCatching { offlineRouting.prepare(line, online) }.onFailure { app.caro.engine.CrashLog.caught("motorcycle network", it) }
+        }
     }
 
     /** Road network around a route for re-routing without internet (downloads when online, else loads what's saved). */
