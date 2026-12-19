@@ -113,7 +113,7 @@ class AppContainer(ctx: Context) {
     val learning = LearningRepository(db, settings, osrm, supabase, routing)
     val speaker by lazy { Speaker(ctx) }
     val structures = app.caro.engine.Structures(ctx, supabase)
-    val navigation by lazy { NavigationController(ctx, db, settings, routing, speaker).also {
+    val navigation: NavigationController by lazy { NavigationController(ctx, db, settings, routing, speaker).also {
         it.structures = structures; it.roadReports = roadReports
         // Every route that becomes active (start, re-route) gets a silent offline copy of the map around it.
         it.onRouteActive = { e ->
