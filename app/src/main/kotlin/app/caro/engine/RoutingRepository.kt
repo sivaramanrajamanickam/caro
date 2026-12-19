@@ -240,7 +240,6 @@ class RoutingRepository(
         }
         return (if (heavy) "Heavy rain " else "Rain ") + where
     }
-    }
 
     /** Orders stops (unless the driver fixed the order), then plans each leg at its own departure time. */
     suspend fun planTrip(
