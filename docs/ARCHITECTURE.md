@@ -242,3 +242,11 @@ The app (optional, Settings) downloads it with WorkManager (Wi-Fi only by defaul
   CandidateRoutes with the same segment ids) answers when the server can't be reached. Ranking uses learned history;
   no live traffic, weather or reports offline. Not modelled: turn bans, traffic-light delays, roundabout exits.
 - **Map resume:** `OfflineMaps.resume()` continues an unfinished route map at app start and when the signal returns.
+- **Road rules (tile format v3):** traffic lights (`highway=traffic_signals`, +12 s each), turn restrictions
+  (`type=restriction`, from-way/via-node/to-way, `only_*` expanded into bans) stored as junction triples, roundabouts
+  (`junction=roundabout`, exit counting), and `maxspeed` per direction. The on-phone search is edge-based A* so bans and
+  turn costs (right turn across traffic 7 s, left 2 s, U-turn 25 s) apply. Online routes come from OSRM, which applies
+  the same OSM restrictions itself.
+- **Speed limits:** `SpeedLimitProfile.along(route, graph)` matches any route (server or phone) to the road network
+  every 30 m; the drive screen shows a limit sign, turns the speed red when 5+ over, and says "Speed limit N" once when
+  10+ over for 5 s.

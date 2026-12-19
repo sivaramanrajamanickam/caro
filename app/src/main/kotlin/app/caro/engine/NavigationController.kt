@@ -52,6 +52,8 @@ data class DriveUi(
     val arrived: Boolean = false,
     val stopsLeft: Int = 0,
     val error: String? = null,
+    /** Signposted limit where the car is (from the road network), null when unknown. */
+    val speedLimitKmh: Int? = null,
 )
 
 /**
@@ -343,6 +345,32 @@ class NavigationController(
         }
     }
 
+    @Volatile private var limits: Pair<List<app.caro.core.geo.LatLng>, app.caro.core.route.SpeedLimitProfile>? = null
+    private var speedingSinceMs = 0L
+    private var warnedLimit = 0
+    private var warnedAlongM = -1e9
+
+    /** Speed limits for a route (worked out once its road network is on the phone). Ignored if that route is no longer active. */
+    fun setSpeedLimits(route: List<app.caro.core.geo.LatLng>, profile: app.caro.core.route.SpeedLimitProfile) {
+        scope.launch { limits = route to profile }
+    }
+
+    private fun speedLimitAt(state: app.caro.core.nav.NavState, fix: Fix): Int? {
+        val (geo, prof) = limits ?: return null
+        if (geo !== tracker?.route?.geometry) return null
+        val limit = prof.at(state.distanceAlongM) ?: return null
+        // Over the limit by 10+ km/h for 5 s: one spoken reminder per new limit (or every 2 km while still over).
+        val kmh = (fix.speedMps ?: 0.0) * 3.6
+        if (kmh > limit + 10) {
+            if (speedingSinceMs == 0L) speedingSinceMs = fix.timeMs
+            if (fix.timeMs - speedingSinceMs > 5_000 && (limit != warnedLimit || state.distanceAlongM - warnedAlongM > 2_000)) {
+                warnedLimit = limit; warnedAlongM = state.distanceAlongM
+                speak(Alert("limit${fix.timeMs}", AlertKind.TRAFFIC, "Speed limit $limit."))
+            }
+        } else speedingSinceMs = 0L
+        return limit
+    }
+
     private fun handleFix(fix: Fix) {
         val id = journeyId ?: return
         buffer += GpsFixEntity(journeyId = id, timeMs = fix.timeMs, lat = fix.position.lat, lon = fix.position.lon,
@@ -362,7 +390,8 @@ class NavigationController(
             return
         }
         val state = t.update(fix)
-        _ui.update { it.copy(nav = state, lastFix = fix, recordedKm = it.recordedKm + km) }
+        val limit = runCatching { speedLimitAt(state, fix) }.getOrNull()
+        _ui.update { it.copy(nav = state, lastFix = fix, recordedKm = it.recordedKm + km, speedLimitKmh = limit) }
 
         runCatching { probeLevels(state.distanceAlongM, fix.timeMs) }
         runCatching { checkMissedTurns(state.distanceAlongM) }

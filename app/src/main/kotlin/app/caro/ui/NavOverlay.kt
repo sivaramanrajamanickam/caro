@@ -238,10 +238,20 @@ fun NavOverlay(d: DriveUi, following: Boolean, viewMode: ViewMode, onToggleView:
                                 Text("GPS accuracy ${d.lastFix?.accuracyM?.toInt() ?: "--"} m", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
-                        Box(Modifier.size(58.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceVariant), contentAlignment = Alignment.Center) {
+                        val kmhNow = ((d.lastFix?.speedMps ?: 0.0) * 3.6).toInt()
+                        val over = d.speedLimitKmh != null && kmhNow > d.speedLimitKmh + 5
+                        d.speedLimitKmh?.let { lim ->
+                            // Malaysian-style limit sign: red ring, black number.
+                            Box(Modifier.size(44.dp).clip(CircleShape).background(Color(0xFFD32F2F)).padding(5.dp).clip(CircleShape).background(Color.White)
+                                .semantics { contentDescription = "Speed limit $lim" }, contentAlignment = Alignment.Center) {
+                                Text("$lim", color = Color.Black, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleSmall)
+                            }
+                            Spacer(Modifier.width(6.dp))
+                        }
+                        Box(Modifier.size(58.dp).clip(CircleShape).background(if (over) Color(0xFFD32F2F) else MaterialTheme.colorScheme.surfaceVariant), contentAlignment = Alignment.Center) {
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                Text("${((d.lastFix?.speedMps ?: 0.0) * 3.6).toInt()}", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                                Text("km/h", style = MaterialTheme.typography.labelSmall)
+                                Text("$kmhNow", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = if (over) Color.White else Color.Unspecified)
+                                Text("km/h", style = MaterialTheme.typography.labelSmall, color = if (over) Color.White else Color.Unspecified)
                             }
                         }
                         Spacer(Modifier.width(10.dp))

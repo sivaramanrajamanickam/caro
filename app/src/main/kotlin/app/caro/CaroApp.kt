@@ -90,10 +90,14 @@ class AppContainer(ctx: Context) {
     }
 
     /** Road network around a route for re-routing without internet (downloads when online, else loads what's saved). */
-    fun prepareOfflineRouting(route: List<app.caro.core.geo.LatLng>) {
+    fun prepareOfflineRouting(route: List<app.caro.core.geo.LatLng>, onReady: ((app.caro.core.route.RoadGraph) -> Unit)? = null) {
         val online = network.online.value
-        if (!online && offlineRouting.router() != null) return   // keep the strip we have; nothing new can come
-        scope.launch { runCatching { offlineRouting.prepare(route, online) }.onFailure { app.caro.engine.CrashLog.caught("offline routing", it) } }
+        scope.launch {
+            // Offline with a strip already loaded: keep it (nothing new can come), just use it.
+            if (online || offlineRouting.router() == null)
+                runCatching { offlineRouting.prepare(route, online) }.onFailure { app.caro.engine.CrashLog.caught("offline routing", it) }
+            offlineRouting.graph()?.let { g -> onReady?.invoke(g) }
+        }
     }
 
     init {
@@ -114,7 +118,11 @@ class AppContainer(ctx: Context) {
         // Every route that becomes active (start, re-route) gets a silent offline copy of the map around it.
         it.onRouteActive = { e ->
             if (network.online.value) offlineMaps.auto(e.route.geometry, server.tileStyleUrl)
-            prepareOfflineRouting(e.route.geometry)
+            // Its road network also gives the speed limits along it.
+            prepareOfflineRouting(e.route.geometry) { g ->
+                runCatching { app.caro.core.route.SpeedLimitProfile.along(e.route.geometry, g) }.getOrNull()
+                    ?.let { p -> navigation.setSpeedLimits(e.route.geometry, p) }
+            }
         }
         it.onServerResult = network::reportRequest
     } }

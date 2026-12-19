@@ -5,6 +5,7 @@ import app.caro.core.model.ManeuverType
 import app.caro.core.route.OfflineRouter
 import app.caro.core.route.RoadGraph
 import app.caro.core.route.RoadTiles
+import app.caro.core.route.SpeedLimitProfile
 import java.nio.ByteBuffer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -103,5 +104,51 @@ class OfflineRouterTests {
         val r = router.route(listOf(n1, n4, n5), alternatives = 2)
         assertEquals(1, r.size)
         assertTrue(r[0].maneuvers.any { it.roadName == "Jalan Dua" })
+    }
+
+    // rules-graph.bin: a clockwise roundabout (west, north, east, south arms) and, further north-east, a crossroads with
+    // traffic lights, a mapped "no left turn" from Jalan W into Jalan N, Jalan E signposted 90 km/h, and a loop road
+    // (Jalan Pusing) from the end of Jalan E round to the end of Jalan N.
+    private val rules = RoadGraph(ByteBuffer.wrap(javaClass.getResourceAsStream("/rules-graph.bin")!!.readBytes()))
+    private val rulesRouter = OfflineRouter(rules)
+
+    @Test fun roundaboutSaysTheExit() {
+        val r = rulesRouter.route(listOf(LatLng(3.1, 101.0905), LatLng(3.0905, 101.1)), 0).single()
+        val m = r.maneuvers.filter { it.type == ManeuverType.ROUNDABOUT }
+        assertEquals(r.maneuvers.joinToString { "${it.type} ${it.exit} ${it.roadName}" }, 1, m.size)
+        assertEquals(3, m[0].exit)                      // west -> south, going clockwise: north, east, south
+        assertEquals("Jalan Selatan", m[0].roadName)
+        assertTrue(r.maneuvers.none { it.type == ManeuverType.TURN })
+        val left = rulesRouter.route(listOf(LatLng(3.1, 101.0905), LatLng(3.1095, 101.1)), 0).single()
+        assertEquals(1, left.maneuvers.first { it.type == ManeuverType.ROUNDABOUT }.exit)
+    }
+
+    @Test fun obeysTurnBans() {
+        // Heading east on Jalan W, left into Jalan N is banned: go on along Jalan E and round by Jalan Pusing.
+        val r = rulesRouter.route(listOf(LatLng(3.2, 101.1955), LatLng(3.2045, 101.2)), 0).single()
+        assertTrue(r.maneuvers.joinToString { it.roadName }, r.maneuvers.any { it.roadName == "Jalan Pusing" })
+        assertTrue(r.distanceM > 1500)
+        // The other way round (from Jalan S, right into Jalan N... straight on) is fine.
+        val ok = rulesRouter.route(listOf(LatLng(3.1955, 101.2), LatLng(3.2045, 101.2)), 0).single()
+        assertTrue(ok.distanceM < 1200)
+    }
+
+    @Test fun trafficLightsAndSpeedLimits() {
+        val e = (0 until rules.edgeCount).first { rules.name(it) == "Jalan W" && rules.osm(rules.to(it)) == 200L }
+        assertTrue(rules.timeS(e) > rules.distM(e) / (50 / 3.6) + 10)     // 12 s waiting at the light
+        val east = (0 until rules.edgeCount).first { rules.name(it) == "Jalan E" }
+        assertEquals(90, rules.limit(east))
+        assertEquals(0, rules.limit(e))
+        val line = listOf(LatLng(3.2, 101.1955), LatLng(3.2, 101.2), LatLng(3.2, 101.2045))
+        val prof = SpeedLimitProfile.along(line, rules)
+        assertEquals(null, prof.at(200.0))
+        assertEquals(90, prof.at(800.0))
+    }
+
+    @Test fun bansSurviveTiling() {
+        val merged = RoadGraph.merge(listOf(rules))
+        assertEquals(1, merged.banCount)
+        val r = OfflineRouter(merged).route(listOf(LatLng(3.2, 101.1955), LatLng(3.2045, 101.2)), 0).single()
+        assertTrue(r.maneuvers.any { it.roadName == "Jalan Pusing" })
     }
 }

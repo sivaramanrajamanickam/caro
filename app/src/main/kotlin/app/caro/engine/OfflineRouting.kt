@@ -39,12 +39,16 @@ class OfflineRouting(ctx: Context) {
     private val lock = Mutex()
 
     @Volatile private var router: OfflineRouter? = null
+    @Volatile private var graph: RoadGraph? = null
     @Volatile private var loadedTiles: Set<String> = emptySet()
     @Volatile var lastRoute: List<LatLng> = emptyList(); private set
     @Volatile private var metaCheckedMs = 0L
 
     /** The router for the current strip, or null if nothing is downloaded yet. */
     fun router(): OfflineRouter? = router
+
+    /** The road network loaded for the current strip (for speed limits), or null. */
+    fun graph(): RoadGraph? = graph
 
     /**
      * Makes sure the tiles around [route] are on the phone (downloading what's missing when [online]) and loads them.
@@ -78,7 +82,7 @@ class OfflineRouting(ctx: Context) {
                     }.onFailure { file(t).delete() }.getOrNull()
                 }
                 val merged = withContext(Dispatchers.Default) { RoadGraph.merge(graphs) }
-                router = OfflineRouter(merged)
+                router = OfflineRouter(merged); graph = merged
                 loadedTiles = present
                 CrashLog.note("offline routing ready: ${present.size} tiles, ${merged.nodeCount} junctions")
             }
@@ -100,7 +104,7 @@ class OfflineRouting(ctx: Context) {
             // A new monthly build: old tiles may not join up with new ones, so start fresh.
             if (old != null && release != null && old != release) {
                 dir.listFiles { f -> f.name.startsWith("tile_") }?.forEach { it.delete() }
-                router = null; loadedTiles = emptySet()
+                router = null; graph = null; loadedTiles = emptySet()
             }
         }
         return savedMeta()
@@ -144,7 +148,7 @@ class OfflineRouting(ctx: Context) {
     fun sizeBytes(): Long = dir.listFiles()?.sumOf { it.length() } ?: 0L
 
     fun clear() {
-        router = null; loadedTiles = emptySet()
+        router = null; graph = null; loadedTiles = emptySet()
         dir.listFiles()?.forEach { it.delete() }
     }
 

@@ -25,30 +25,32 @@ class RoadGraph(buffer: ByteBuffer) {
     private val geomCount: Int
     private val nameCount: Int
     private val cellCount: Int
+    val banCount: Int
     private val oLat: Int; private val oLon: Int; private val oOsm: Int; private val oFirst: Int; private val oArms: Int
     private val oTo: Int; private val oTime: Int; private val oDist: Int; private val oGStart: Int; private val oGLen: Int
     private val oName: Int; private val oCls: Int; private val oGLat: Int; private val oGLon: Int; private val oFrom: Int
-    private val oNameOff: Int; private val oNameBytes: Int
-    private val oCellKey: Int; private val oCellStart: Int; private val oCellEdges: Int
+    private val oNameOff: Int; private val oNameBytes: Int; private val oLimit: Int
+    private val oCellKey: Int; private val oCellStart: Int; private val oCellEdges: Int; private val oBans: Int
 
     init {
         require(b.capacity() >= 32 && b.get(0) == 'C'.code.toByte() && b.get(1) == 'A'.code.toByte() &&
             b.get(2) == 'R'.code.toByte() && b.get(3) == 'G'.code.toByte()) { "not a CARO road graph" }
         require(b.getInt(4) == VERSION) { "unsupported road graph version ${b.getInt(4)}" }
         nodeCount = b.getInt(8); edgeCount = b.getInt(12); geomCount = b.getInt(16); nameCount = b.getInt(20)
-        val nameBytes = b.getInt(24); cellCount = b.getInt(28)
+        val nameBytes = b.getInt(24); cellCount = b.getInt(28); banCount = b.getInt(32)
         val n = nodeCount; val m = edgeCount
-        var o = 32
+        var o = HEADER
         oLat = o; o += 4 * n; oLon = o; o += 4 * n; oOsm = o; o += 8 * n; oFirst = o; o += 4 * (n + 1)
         oArms = o; o += n; o += pad4(n)
         oTo = o; o += 4 * m; oTime = o; o += 4 * m; oDist = o; o += 4 * m; oGStart = o; o += 4 * m; oGLen = o; o += 4 * m
-        oName = o; o += 4 * m; oCls = o; o += m; o += pad4(m)
+        oName = o; o += 4 * m; oCls = o; o += m; o += pad4(m); oLimit = o; o += m; o += pad4(m)
         oGLat = o; o += 4 * geomCount; oGLon = o; o += 4 * geomCount
         oFrom = o; o += 4 * m
         oNameOff = o; o += 4 * (nameCount + 1); oNameBytes = o; o += nameBytes; o += (8 - o % 8) % 8
         oCellKey = o; o += 8 * cellCount; oCellStart = o; o += 4 * (cellCount + 1); oCellEdges = o
         val entries = if (cellCount > 0) b.getInt(oCellStart + 4 * cellCount) else 0
-        require(b.capacity() >= oCellEdges + 4 * entries) { "road graph file is cut short" }
+        oBans = oCellEdges + 4 * entries
+        require(b.capacity() >= oBans + 12 * banCount) { "road graph file is cut short" }
     }
 
     fun lat(v: Int) = b.getInt(oLat + 4 * v) / 1e6
@@ -62,9 +64,17 @@ class RoadGraph(buffer: ByteBuffer) {
     fun to(e: Int) = b.getInt(oTo + 4 * e)
     fun timeS(e: Int) = b.getFloat(oTime + 4 * e).toDouble()
     fun distM(e: Int) = b.getFloat(oDist + 4 * e).toDouble()
-    internal fun clsRaw(e: Int) = b.get(oCls + e).toInt()
+    internal fun clsRaw(e: Int) = b.get(oCls + e).toInt() and 0xff
     fun cls(e: Int) = clsRaw(e) and 0x3f
     fun toll(e: Int) = clsRaw(e) and 0x40 != 0
+    fun roundabout(e: Int) = clsRaw(e) and 0x80 != 0
+    /** Signposted speed limit in km/h, 0 when the map doesn't say. */
+    fun limit(e: Int) = b.get(oLimit + e).toInt() and 0xff
+    fun ban(i: Int, k: Int) = b.getInt(oBans + 12 * i + 4 * k)
+
+    /** Turn bans as packed (from junction, via junction, to junction) keys; see [banKey]. */
+    val bans: Set<Long> by lazy { HashSet<Long>(banCount * 2).also { s -> for (i in 0 until banCount) s += banKey(ban(i, 0), ban(i, 1), ban(i, 2)) } }
+    fun banned(a: Int, via: Int, c: Int) = banCount > 0 && banKey(a, via, c) in bans
     fun motorway(e: Int) = cls(e) in 1..2
     fun shapeSize(e: Int) = b.getInt(oGLen + 4 * e) ushr 1
     /** Point k of edge e's shape, in driving direction (k = 0 is the start junction). */
@@ -101,8 +111,10 @@ class RoadGraph(buffer: ByteBuffer) {
     }
 
     companion object {
-        const val VERSION = 2
+        const val VERSION = 3
+        private const val HEADER = 40
         const val CELL_DEG = 0.01
+        fun banKey(a: Int, via: Int, c: Int): Long = (a.toLong() shl 42) or (via.toLong() shl 21) or c.toLong()
         private fun pad4(x: Int) = (4 - x % 4) % 4
         fun cellKey(lat: Double, lon: Double): Long = floor(lat / CELL_DEG).toLong() shl 32 or (floor(lon / CELL_DEG).toLong() and 0xffffffffL)
 
@@ -116,7 +128,7 @@ class RoadGraph(buffer: ByteBuffer) {
             fun node(t: RoadGraph, v: Int): Int = index.getOrPut(t.osm(v)) {
                 lat.add(t.b.getInt(t.oLat + 4 * v)); lon.add(t.b.getInt(t.oLon + 4 * v)); osm += t.osm(v); osm.size - 1
             }
-            class E(val from: Int, val to: Int, val time: Float, val dist: Float, val t: RoadGraph, val e: Int, val name: Int, val cls: Byte)
+            class E(val from: Int, val to: Int, val time: Float, val dist: Float, val t: RoadGraph, val e: Int, val name: Int, val cls: Byte, val limit: Byte)
             val names = HashMap<String, Int>().apply { put("", 0) }
             val nameList = arrayListOf("")
             val seen = HashSet<Long>()
@@ -128,8 +140,11 @@ class RoadGraph(buffer: ByteBuffer) {
                 if (!seen.add(sig)) continue
                 val nm = t.name(e)
                 val ni = names.getOrPut(nm) { nameList += nm; nameList.size - 1 }
-                edges += E(u, v, t.b.getFloat(t.oTime + 4 * e), t.b.getFloat(t.oDist + 4 * e), t, e, ni, t.clsRaw(e).toByte())
+                edges += E(u, v, t.b.getFloat(t.oTime + 4 * e), t.b.getFloat(t.oDist + 4 * e), t, e, ni, t.clsRaw(e).toByte(), t.limit(e).toByte())
             }
+            val bans = LinkedHashSet<Triple<Int, Int, Int>>()
+            for (t in tiles) for (i in 0 until t.banCount) bans += Triple(node(t, t.ban(i, 0)), node(t, t.ban(i, 1)), node(t, t.ban(i, 2)))
+            require(osm.size < (1 shl 21)) { "too many junctions for one strip" }
             edges.sortBy { it.from }
             val n = osm.size; val m = edges.size
             val geomCount = edges.sumOf { it.t.shapeSize(it.e) }
@@ -154,13 +169,13 @@ class RoadGraph(buffer: ByteBuffer) {
             }
             val entries = cells.values.sumOf { it.size }
 
-            var size = 32 + 4 * n + 4 * n + 8 * n + 4 * (n + 1) + n + pad4(n) + 4 * m * 6 + m + pad4(m) + 8 * geomCount + 4 * m +
+            var size = HEADER + 4 * n + 4 * n + 8 * n + 4 * (n + 1) + n + pad4(n) + 4 * m * 6 + 2 * (m + pad4(m)) + 8 * geomCount + 4 * m +
                 4 * (nameList.size + 1) + nameTotal
             size += (8 - size % 8) % 8
-            size += 8 * cells.size + 4 * (cells.size + 1) + 4 * entries
+            size += 8 * cells.size + 4 * (cells.size + 1) + 4 * entries + 12 * bans.size
             val out = ByteBuffer.allocateDirect(size).order(ByteOrder.LITTLE_ENDIAN)   // off the Java heap
             out.put("CARG".toByteArray()); out.putInt(VERSION); out.putInt(n); out.putInt(m); out.putInt(geomCount)
-            out.putInt(nameList.size); out.putInt(nameTotal); out.putInt(cells.size)
+            out.putInt(nameList.size); out.putInt(nameTotal); out.putInt(cells.size); out.putInt(bans.size); out.putInt(0)
             for (i in 0 until n) out.putInt(lat[i])
             for (i in 0 until n) out.putInt(lon[i])
             for (i in 0 until n) out.putLong(osm[i])
@@ -179,6 +194,8 @@ class RoadGraph(buffer: ByteBuffer) {
             edges.forEach { out.putInt(it.name) }
             edges.forEach { out.put(it.cls) }
             repeat(pad4(m)) { out.put(0) }
+            edges.forEach { out.put(it.limit) }
+            repeat(pad4(m)) { out.put(0) }
             edges.forEach { e -> for (k in 0 until e.t.shapeSize(e.e)) out.putInt(Math.round(e.t.shape(e.e, k).lat * 1e6).toInt()) }
             edges.forEach { e -> for (k in 0 until e.t.shapeSize(e.e)) out.putInt(Math.round(e.t.shape(e.e, k).lon * 1e6).toInt()) }
             edges.forEach { out.putInt(it.from) }
@@ -190,6 +207,7 @@ class RoadGraph(buffer: ByteBuffer) {
             var c = 0
             out.putInt(0); cells.values.forEach { c += it.size; out.putInt(c) }
             cells.values.forEach { l -> for (i in 0 until l.size) out.putInt(l[i]) }
+            bans.forEach { (a, v, c) -> out.putInt(a); out.putInt(v); out.putInt(c) }
             check(out.position() == size)
             out.rewind()
             return RoadGraph(out)
@@ -259,13 +277,13 @@ class RoadGraph(buffer: ByteBuffer) {
 }
 
 /**
- * Finds routes on the phone when there is no internet: A* over [RoadGraph] (time-weighted, one-way aware),
+ * Finds routes on the phone when there is no internet: edge-based A* over [RoadGraph],
  * then up to two alternatives by making the roads of routes already found 40% "slower" and searching again,
  * keeping only ones that really differ and are not much longer. The results look exactly like the server's
  * routes (same segment ids from OSM junction nodes), so learned traffic, ranking and alerts all still work.
  *
- * What it does not know: turn bans, traffic lights and roundabout exits (the server's router does), so its
- * times are rougher. It is the fallback, not the main router.
+ * It obeys one-ways and mapped turn bans, counts roundabout exits, and adds time for traffic lights and for turns
+ * (right turns across traffic cost more). It has no live traffic, so it is the fallback, not the main router.
  */
 class OfflineRouter(private val g: RoadGraph) {
     companion object {
@@ -331,69 +349,92 @@ class OfflineRouter(private val g: RoadGraph) {
             return Path(from, s, emptyList(), e, to, (e.fraction - s.fraction) * g.timeS(s.edge))
         }
 
+        // Edge-based A*: a label is "arrived at the end of edge e", so turn bans and turn costs can be applied
+        // between the edge driven and the next one.
         val st = state()
         st.next()
         val heap = MinHeap()
         val startOf = HashMap<Int, RoadGraph.Snap>()
         for ((i, s) in starts.withIndex()) {
-            val v = g.to(s.edge)
             val t = (1 - s.fraction) * g.timeS(s.edge) * (penalty[s.edge] ?: 1.0) + i * 5.0 + s.offsetM / 5.0
-            if (t < st.best(v)) {
-                st.set(v, t, -1); startOf[v] = s
-                heap.push(v, t + h(v, target))
+            if (t < st.best(s.edge)) {
+                st.set(s.edge, t, -1); startOf[s.edge] = s
+                heap.push(s.edge, t + h(g.to(s.edge), target))
             }
         }
-        // Finish costs: reaching the start node of an end edge, then driving part of it.
+        // Finish: from the end of a settled edge onto an end edge, then part of it.
         val finish = HashMap<Int, MutableList<Pair<RoadGraph.Snap, Double>>>()
         for ((i, e) in ends.withIndex()) {
-            val u = g.from(e.edge)
-            finish.getOrPut(u) { ArrayList() } += e to (e.fraction * g.timeS(e.edge) * (penalty[e.edge] ?: 1.0) + i * 5.0 + e.offsetM / 5.0)
+            finish.getOrPut(g.from(e.edge)) { ArrayList() } += e to (e.fraction * g.timeS(e.edge) * (penalty[e.edge] ?: 1.0) + i * 5.0 + e.offsetM / 5.0)
         }
         var bestTotal = Double.MAX_VALUE
-        var bestNode = -1
+        var bestLast = -1
         var bestEnd: RoadGraph.Snap? = null
         var settled = 0
         while (heap.size > 0) {
-            val v = heap.peekNode(); val key = heap.peekKey(); heap.pop()
+            val e = heap.peekNode(); val key = heap.peekKey(); heap.pop()
             if (key >= bestTotal) break
-            val tv = st.best(v)
-            if (key > tv + h(v, target) + 1e-3) continue
+            val te = st.best(e)
+            val v = g.to(e)
+            if (key > te + h(v, target) + 1e-3) continue
             if (++settled > MAX_SETTLED) break
             finish[v]?.forEach { (snap, extra) ->
-                if (tv + extra < bestTotal) { bestTotal = tv + extra; bestNode = v; bestEnd = snap }
+                if (!g.banned(g.from(e), v, g.to(snap.edge)) && !isUTurn(e, snap.edge, v)) {
+                    val total = te + turnCost(e, snap.edge, v) + extra
+                    if (total < bestTotal) { bestTotal = total; bestLast = e; bestEnd = snap }
+                }
             }
-            val came = st.via(v)
-            val e0 = g.firstEdge(v); val e1 = g.firstEdge(v + 1)
-            for (e in e0 until e1) {
-                if (!allowed(e)) continue
-                val w = g.to(e)
-                // No instant U-turn back along the road just driven (unless it is a dead end).
-                if (came >= 0 && w == g.from(came) && e1 - e0 > 1) continue
-                val t = tv + g.timeS(e) * (penalty[e] ?: 1.0)
-                if (t < st.best(w)) {
-                    st.set(w, t, e)
-                    heap.push(w, t + h(w, target))
+            val u = g.from(e)
+            for (e2 in g.firstEdge(v) until g.firstEdge(v + 1)) {
+                if (!allowed(e2) || isUTurn(e, e2, v)) continue
+                val w = g.to(e2)
+                if (g.banned(u, v, w)) continue
+                val t = te + turnCost(e, e2, v) + g.timeS(e2) * (penalty[e2] ?: 1.0)
+                if (t < st.best(e2)) {
+                    st.set(e2, t, e)
+                    heap.push(e2, t + h(w, target))
                 }
             }
         }
-        if (bestNode < 0) return null
-        val edges = ArrayList<Int>()
-        var v = bestNode
-        while (true) {
-            val e = st.via(v)
-            if (e < 0) break
-            edges += e; v = g.from(e)
-        }
-        edges.reverse()
-        val start = startOf[v] ?: return null
+        if (bestLast < 0) return null
+        val chain = ArrayList<Int>()
+        var e = bestLast
+        while (e >= 0) { chain += e; e = st.via(e) }
+        chain.reverse()
+        val start = startOf[chain.first()] ?: return null
+        val edges = chain.drop(1)
+        val end = bestEnd!!
         // Real time, without the alternative-search penalty.
-        val time = (1 - start.fraction) * g.timeS(start.edge) + edges.sumOf { g.timeS(it) } + bestEnd!!.fraction * g.timeS(bestEnd!!.edge)
-        return Path(from, start, edges, bestEnd!!, to, time)
+        var time = (1 - start.fraction) * g.timeS(start.edge) + edges.sumOf { g.timeS(it) } + end.fraction * g.timeS(end.edge)
+        var prev = start.edge
+        for (x in edges + end.edge) { time += turnCost(prev, x, g.from(x)); prev = x }
+        return Path(from, start, edges, end, to, time)
+    }
+
+    /** Straight back the way we came, allowed only at a dead end. */
+    private fun isUTurn(e: Int, e2: Int, v: Int) = g.to(e2) == g.from(e) && g.firstEdge(v + 1) - g.firstEdge(v) > 1 && !g.roundabout(e2)
+
+    /**
+     * Seconds lost turning at a junction. Malaysia drives on the left, so a right turn crosses oncoming traffic and
+     * waits longer than a left turn. Nothing inside a roundabout (its edges already carry the drive time).
+     */
+    private fun turnCost(e: Int, e2: Int, v: Int): Double {
+        if (g.arms(v) < 3 || (g.roundabout(e) && g.roundabout(e2))) return 0.0
+        val n = g.shapeSize(e)
+        if (n < 2 || g.shapeSize(e2) < 2) return 0.0
+        val turn = Geo.turnDeg(Geo.bearingDeg(g.shape(e, n - 2), g.shape(e, n - 1)), Geo.bearingDeg(g.shape(e2, 0), g.shape(e2, 1)))
+        val a = abs(turn)
+        return when {
+            a < 30 -> 0.0
+            a > 150 -> 25.0
+            turn > 0 -> 7.0     // right, across traffic
+            else -> 2.0         // left
+        }
     }
 
     private fun h(v: Int, target: LatLng) = Geo.distanceM(g.pos(v), target) / MAX_SPEED_MS
 
-    /** Search arrays, kept between searches (a few MB) and reset cheaply with a generation stamp. */
+    /** Search arrays per edge, kept between searches (a few MB) and reset cheaply with a generation stamp. */
     private class State(n: Int) {
         private val time = FloatArray(n); private val edge = IntArray(n); private val stamp = IntArray(n); private var gen = 0
         fun next() { gen++ }
@@ -402,11 +443,9 @@ class OfflineRouter(private val g: RoadGraph) {
         fun set(v: Int, t: Double, e: Int) { stamp[v] = gen; time[v] = t.toFloat(); edge[v] = e }
     }
     private var stateCache: State? = null
-    private fun state(): State = stateCache ?: State(g.nodeCount).also { stateCache = it }
+    private fun state(): State = stateCache ?: State(g.edgeCount).also { stateCache = it }
 
     // --- Turning a path into the same CandidateRoute the server parser makes. ---
-
-    private class Piece(val edge: Int, val fromK: Int, val toK: Int, val head: LatLng?, val tail: LatLng?, val fraction: Double)
 
     private fun build(legs: List<Path>, id: String): CandidateRoute {
         val geometry = ArrayList<LatLng>()
@@ -491,9 +530,32 @@ class OfflineRouter(private val g: RoadGraph) {
         val maneuvers = ArrayList<Maneuver>()
         maneuvers += Maneuver(ManeuverType.DEPART, null, geometry[0], 0, bearingOut(0).toInt(), null,
             g.name(edgeAt[0]), null, null, 0.0, emptyList())
-        for ((i, v) in junctionVertex) {
+        var jv = 0
+        while (jv < junctionVertex.size) {
+            val (i, v) = junctionVertex[jv++]
             if (i !in 1 until geometry.size - 1) continue
             val before = bearingIn(i); val after = bearingOut(i)
+            // Into a roundabout: count the exits passed until ours ("take the 2nd exit"), say nothing inside it.
+            if (g.roundabout(edgeAt[i]) && !g.roundabout(edgeAt[i - 1])) {
+                var exits = 0; var exitIdx = -1
+                while (jv < junctionVertex.size) {
+                    val (k, w) = junctionVertex[jv]
+                    if (!g.roundabout(edgeAt[k - 1])) break
+                    jv++
+                    var hasExit = false
+                    for (x in g.firstEdge(w) until g.firstEdge(w + 1)) if (!g.roundabout(x)) hasExit = true
+                    if (hasExit) exits++
+                    if (k >= geometry.size - 1 || !g.roundabout(edgeAt[k])) { exitIdx = k; break }
+                }
+                val outBearing = if (exitIdx > 0) bearingOut(exitIdx) else after
+                maneuvers += Maneuver(
+                    type = ManeuverType.ROUNDABOUT, modifier = modifierOf(Geo.turnDeg(before, outBearing)).let { if (it == "uturn") "uturn" else it },
+                    location = geometry[i], bearingBefore = before.toInt(), bearingAfter = after.toInt(),
+                    exit = exits.takeIf { it > 0 && exitIdx > 0 }, roadName = if (exitIdx > 0) g.name(edgeAt[exitIdx]) else "",
+                    roadRef = null, destinations = null, distanceAlongM = cum[i], lanes = emptyList(),
+                )
+                continue
+            }
             val turn = Geo.turnDeg(before, after)
             val nameBefore = g.name(edgeAt[i - 1]); val nameAfter = g.name(edgeAt[i])
             var modifier = modifierOf(turn)

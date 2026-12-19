@@ -1,19 +1,22 @@
 """Builds CARO's offline road network for Peninsular Malaysia (+ Singapore) from an OpenStreetMap extract.
 
-The phone uses it to find routes when there is no internet (A* search, see core/route/OfflineRouter.kt).
-Only car roads, cut into edges between junctions, with drive times from road class / maxspeed, one-way rules and
-the road names. Binary, little-endian, memory-mappable:
+The phone uses it to find routes when there is no internet (A* search, see core/route/OfflineRouter.kt) and to show
+speed limits. Only car roads, cut into edges between junctions, with drive times from road class / maxspeed (plus a
+wait at each traffic light), one-way rules, turn bans, roundabouts, speed limits and road names.
+Binary, little-endian, memory-mappable (version 3):
 
-  header  b"CARG", version (2), nNodes, nEdges, nGeom, nNames, namesBytes, nCells   (7 x int32 after the 4 magic bytes)
+  header  b"CARG", then 9 x int32: version, nNodes, nEdges, nGeom, nNames, namesBytes, nCells, nBans, 0
   nodes   lat[n] int32 (1e-6 deg), lon[n] int32, osm[n] int64, firstEdge[n+1] int32 (outgoing edges, CSR),
           arms[n] int8 (distinct roads meeting there, capped at 127; + padding to 4 bytes)
   edges   to[m] int32, timeS[m] float32, distM[m] float32, geomStart[m] int32, geomLen[m] int32 (len<<1 | reversed),
-          name[m] int32, cls[m] int8 (class code, 0x40 = toll; + padding to 4 bytes)
+          name[m] int32, cls[m] uint8 (class code | 0x40 toll | 0x80 roundabout; + padding to 4 bytes),
+          limit[m] uint8 (signed speed limit km/h, 0 = not mapped; + padding to 4 bytes)
   geom    lat[g] int32, lon[g] int32 (every edge's shape, both end points included)
   from    from[m] int32 (start junction of each edge)
   names   offsets[nNames+1] int32, utf-8 bytes (+ padding to 8 bytes)
   index   cellKey[nCells] int64 (sorted; lat cell << 32 | lon cell, cells of 0.01 deg), cellStart[nCells+1] int32,
           cellEdges[] int32 (every edge whose shape has a point in the cell)
+  bans    (a, via, b)[nBans] int32 x 3: driving a -> via -> b is not allowed (turn restrictions, "only" ones expanded)
 
 Shapes are simplified (points closer than ~2 m to the straight line are dropped) to keep the file small.
 """
@@ -36,17 +39,23 @@ CLASSES = {
 NO_CAR = {"no", "private", "agricultural", "forestry", "delivery"}
 
 
-def speed_of(tags, default: float) -> float:
-    ms = tags.get("maxspeed", "")
+SIGNAL_WAIT_S = 12.0      # average extra time at a traffic light (some green, some red)
+
+
+def limit_of(tags, direction: str = "") -> int:
+    """Signed speed limit in km/h, 0 if not mapped. direction: "forward" / "backward" for maxspeed:forward etc."""
+    ms = (tags.get(f"maxspeed:{direction}") if direction else None) or tags.get("maxspeed", "")
     try:
         v = float(ms.split()[0])
         if "mph" in ms:
             v *= 1.609
-        if 5 <= v <= 130:
-            return min(v * 0.85, default * 1.3)
+        return int(round(v)) if 5 <= v <= 130 else 0
     except (ValueError, IndexError):
-        pass
-    return default
+        return 0
+
+
+def speed_of(limit: int, default: float) -> float:
+    return min(limit * 0.85, default * 1.3) if limit else default
 
 
 def oneway_of(tags, hw: str) -> int:
@@ -96,10 +105,16 @@ def simplify(pts, tol_m: float = 2.0):
 def build(pbf: str, out: str, tile_deg: float | None = 0.2, skip_service: bool = True) -> None:
     import osmium
 
-    ways = []          # (node ids, coords, code, speed, oneway, name)
+    ways = []          # (way id, node ids, coords, code, (limit fwd, limit back), oneway, name)
     use = {}           # node id -> number of ways using it
+    signals = set()    # traffic light nodes
+    restrictions = []  # (only?, from way, via node, to way)
 
     class H(osmium.SimpleHandler):
+        def node(self, n):
+            if n.tags.get("highway") == "traffic_signals":
+                signals.add(n.id)
+
         def way(self, w):
             hw = w.tags.get("highway")
             if hw not in CLASSES or (skip_service and hw == "service"):
@@ -119,12 +134,30 @@ def build(pbf: str, out: str, tile_deg: float | None = 0.2, skip_service: bool =
             name = w.tags.get("name") or w.tags.get("ref") or ""
             if w.tags.get("toll") == "yes":
                 code |= 0x40
-            ways.append((ids, pts, code, speed_of(w.tags, default), oneway_of(w.tags, hw), name))
+            if w.tags.get("junction") in ("roundabout", "circular"):
+                code |= 0x80
+            limits = (limit_of(w.tags, "forward"), limit_of(w.tags, "backward"))
+            ways.append((w.id, ids, pts, code, default, limits, oneway_of(w.tags, hw), name))
             for i, n in enumerate(ids):
                 use[n] = use.get(n, 0) + (2 if i in (0, len(ids) - 1) else 1)
 
+        def relation(self, r):
+            t = r.tags
+            if t.get("type") != "restriction":
+                return
+            kind = t.get("restriction") or t.get("restriction:motorcar") or ""
+            if not (kind.startswith("no_") or kind.startswith("only_")):
+                return
+            if "motorcar" in t.get("except", ""):
+                return
+            fr = [m.ref for m in r.members if m.role == "from" and m.type == "w"]
+            via = [m.ref for m in r.members if m.role == "via" and m.type == "n"]
+            to = [m.ref for m in r.members if m.role == "to" and m.type == "w"]
+            if len(fr) == 1 and len(via) == 1 and len(to) == 1:
+                restrictions.append((kind.startswith("only_"), fr[0], via[0], to[0]))
+
     H().apply_file(pbf, locations=True)
-    print(f"{len(ways)} car roads")
+    print(f"{len(ways)} car roads, {len(signals)} traffic lights, {len(restrictions)} turn restrictions")
 
     # Junctions: nodes shared by 2+ ways, and way ends. Edges run from junction to junction.
     node_index: dict[int, int] = {}
@@ -138,9 +171,10 @@ def build(pbf: str, out: str, tile_deg: float | None = 0.2, skip_service: bool =
         return k
 
     names: dict[str, int] = {"": 0}
-    edges = []          # (from, to, time, dist, geomStart, geomLen, reversed, name, cls)
+    edges = []          # (from, to, time, dist, geomStart, geomLen, reversed, name, cls, limit)
+    edge_way = array("q")
     geom_lat, geom_lon = array("i"), array("i")
-    for ids, pts, code, kmh, oneway, name in ways:
+    for way_id, ids, pts, code, default, (lim_f, lim_b), oneway, name in ways:
         ni = names.setdefault(name, len(names))
         start = 0
         for i in range(1, len(ids)):
@@ -150,35 +184,70 @@ def build(pbf: str, out: str, tile_deg: float | None = 0.2, skip_service: bool =
             dist = sum(haversine(seg[k], seg[k + 1]) for k in range(len(seg) - 1))
             if dist < 0.5:
                 start = i; continue
-            t = dist / (kmh / 3.6)
+            # Lights on the way and at the far end (the start belongs to the road before).
+            lights_f = min(2, sum(1 for n in ids[start + 1:i + 1] if n in signals))
+            lights_b = min(2, sum(1 for n in ids[start:i] if n in signals))
             a, b = nid(ids[start], pts[start]), nid(ids[i], pts[i])
             g0 = len(geom_lat)
             seg = simplify(seg)
             for la, lo in seg:
                 geom_lat.append(round(la * 1e6)); geom_lon.append(round(lo * 1e6))
             if oneway >= 0:
-                edges.append((a, b, t, dist, g0, len(seg), 0, ni, code))
+                t = dist / (speed_of(lim_f, default) / 3.6) + lights_f * SIGNAL_WAIT_S
+                edges.append((a, b, t, dist, g0, len(seg), 0, ni, code, lim_f)); edge_way.append(way_id)
             if oneway <= 0:
-                edges.append((b, a, t, dist, g0, len(seg), 1, ni, code))
+                t = dist / (speed_of(lim_b, default) / 3.6) + lights_b * SIGNAL_WAIT_S
+                edges.append((b, a, t, dist, g0, len(seg), 1, ni, code, lim_b)); edge_way.append(way_id)
             start = i
+
+    # Turn bans as (from junction, via junction, to junction) triples.
+    into: dict[tuple[int, int], list[int]] = {}     # (way, via osm) -> edges of that way arriving at via
+    out_of: dict[tuple[int, int], list[int]] = {}   # (way, via osm) -> edges of that way leaving via
+    leaving: dict[int, list[int]] = {}              # node index -> edges leaving it
+    for k, e in enumerate(edges):
+        into.setdefault((edge_way[k], node_osm[e[1]]), []).append(k)
+        out_of.setdefault((edge_way[k], node_osm[e[0]]), []).append(k)
+        leaving.setdefault(e[0], []).append(k)
+    bans = set()
+    for only, fw, via, tw in restrictions:
+        if via not in node_index:
+            continue
+        v = node_index[via]
+        froms = into.get((fw, via), []); tos = out_of.get((tw, via), [])
+        if not froms or not tos:
+            continue
+        for f in froms:
+            if only:
+                for o in leaving.get(v, []):
+                    if o not in tos and edges[o][1] not in {edges[t][1] for t in tos}:
+                        bans.add((edges[f][0], v, edges[o][1]))
+            else:
+                for t in tos:
+                    bans.add((edges[f][0], v, edges[t][1]))
+    bans = sorted(bans)
+    del into, out_of, leaving
     n, m = len(node_osm), len(edges)
-    print(f"{n} junctions, {m} directed edges, {len(geom_lat)} shape points, {len(names)} names")
+    print(f"{n} junctions, {m} directed edges, {len(geom_lat)} shape points, {len(names)} names, {len(bans)} banned turns")
     name_list = sorted(names, key=names.get)
     if tile_deg is None:
-        write_graph(out, node_lat, node_lon, node_osm, edges, geom_lat, geom_lon, name_list)
+        write_graph(out, node_lat, node_lon, node_osm, edges, geom_lat, geom_lon, name_list, bans)
         return
-    write_tiles(out, tile_deg, node_lat, node_lon, node_osm, edges, geom_lat, geom_lon, name_list)
+    write_tiles(out, tile_deg, node_lat, node_lon, node_osm, edges, geom_lat, geom_lon, name_list, bans)
 
 
-def write_tiles(out_dir, tile_deg, node_lat, node_lon, node_osm, edges, geom_lat, geom_lon, name_list):
+def write_tiles(out_dir, tile_deg, node_lat, node_lon, node_osm, edges, geom_lat, geom_lon, name_list, bans):
     """One file per tile_deg x tile_deg cell, holding the edges that START in it (so every edge is in exactly one
     tile). The phone downloads the tiles along a route and joins them on the OSM node ids."""
     import gzip, json, os, time
     os.makedirs(out_dir, exist_ok=True)
+    def tile_of(v):
+        return (math.floor(node_lat[v] / 1e6 / tile_deg), math.floor(node_lon[v] / 1e6 / tile_deg))
     by_tile: dict[tuple[int, int], list] = {}
     for e in edges:
-        key = (math.floor(node_lat[e[0]] / 1e6 / tile_deg), math.floor(node_lon[e[0]] / 1e6 / tile_deg))
-        by_tile.setdefault(key, []).append(e)
+        by_tile.setdefault(tile_of(e[0]), []).append(e)
+    bans_by_tile: dict[tuple[int, int], list] = {}
+    for ban in bans:      # kept with the junction they happen at
+        bans_by_tile.setdefault(tile_of(ban[1]), []).append(ban)
     listing = {}
     for (ty, tx), tes in sorted(by_tile.items()):
         local: dict[int, int] = {}
@@ -192,14 +261,15 @@ def write_tiles(out_dir, tile_deg, node_lat, node_lon, node_osm, edges, geom_lat
                 k = local[v] = len(t_osm)
                 t_lat.append(node_lat[v]); t_lon.append(node_lon[v]); t_osm.append(node_osm[v])
             return k
-        for (u, v, t, d, g0, gl, rev, ni, code) in tes:
+        for (u, v, t, d, g0, gl, rev, ni, code, lim) in tes:
             ng = len(t_glat)
             t_glat.extend(geom_lat[g0:g0 + gl]); t_glon.extend(geom_lon[g0:g0 + gl])
             nm = t_names.setdefault(name_list[ni], len(t_names))
-            t_edges.append((li(u), li(v), t, d, ng, gl, rev, nm, code))
+            t_edges.append((li(u), li(v), t, d, ng, gl, rev, nm, code, lim))
+        t_bans = [(li(a), li(v), li(b)) for a, v, b in bans_by_tile.get((ty, tx), [])]
         name = f"tile_{ty}_{tx}.bin"
         path = os.path.join(out_dir, name)
-        write_graph(path, t_lat, t_lon, t_osm, t_edges, t_glat, t_glon, sorted(t_names, key=t_names.get), quiet=True)
+        write_graph(path, t_lat, t_lon, t_osm, t_edges, t_glat, t_glon, sorted(t_names, key=t_names.get), t_bans, quiet=True)
         with open(path, "rb") as f, gzip.open(path + ".gz", "wb", compresslevel=9) as g:
             g.write(f.read())
         os.remove(path)
@@ -209,7 +279,7 @@ def write_tiles(out_dir, tile_deg, node_lat, node_lon, node_osm, edges, geom_lat
     print(f"{len(listing)} tiles, {sum(listing.values()) / 1e6:.1f} MB in all")
 
 
-def write_graph(out, node_lat, node_lon, node_osm, edges, geom_lat, geom_lon, name_list, quiet=False):
+def write_graph(out, node_lat, node_lon, node_osm, edges, geom_lat, geom_lon, name_list, bans, quiet=False):
     n, m = len(node_osm), len(edges)
     edges = sorted(edges, key=lambda e: e[0])
     first = array("i", [0] * (n + 1))
@@ -250,7 +320,7 @@ def write_graph(out, node_lat, node_lon, node_osm, edges, geom_lat, geom_lon, na
         f.write(b"\0" * ((to - size % to) % to))
 
     with open(out, "wb") as f:
-        f.write(b"CARG" + struct.pack("<7i", 2, n, m, len(geom_lat), len(name_list), len(names_bytes), len(keys)))
+        f.write(b"CARG" + struct.pack("<9i", 3, n, m, len(geom_lat), len(name_list), len(names_bytes), len(keys), len(bans), 0))
         for arr in (node_lat, node_lon):
             f.write(arr.tobytes())
         f.write(node_osm.tobytes()); f.write(first.tobytes())
@@ -261,13 +331,14 @@ def write_graph(out, node_lat, node_lon, node_osm, edges, geom_lat, geom_lon, na
         f.write(array("i", [e[4] for e in edges]).tobytes())
         f.write(array("i", [(e[5] << 1) | e[6] for e in edges]).tobytes())
         f.write(array("i", [e[7] for e in edges]).tobytes())
-        cls = bytes(e[8] for e in edges)
-        f.write(cls); pad(f, m, 4)
+        f.write(bytes(e[8] for e in edges)); pad(f, m, 4)
+        f.write(bytes(max(0, min(255, e[9])) for e in edges)); pad(f, m, 4)
         f.write(geom_lat.tobytes()); f.write(geom_lon.tobytes())
         f.write(array("i", [e[0] for e in edges]).tobytes())
         f.write(offs.tobytes()); f.write(names_bytes)
         pos = f.tell(); pad(f, pos, 8)
         f.write(array("q", keys).tobytes()); f.write(cell_start.tobytes()); f.write(cell_edges.tobytes())
+        f.write(array("i", [x for ban in bans for x in ban]).tobytes())
 
 
 if __name__ == "__main__":
