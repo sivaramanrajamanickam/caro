@@ -73,6 +73,7 @@ GENERIC = {norm(x) for x in [
     "minimarket", "pasar mini", "supermarket", "kedai", "grocery", "convenience store", "foodcourt", "stall", "food",
     "bakery", "dapur", "tomyam", "tom yam", "burger", "burger stall", "ayam penyet", "nasi kandar", "char kuey teow",
     "kopi", "teh", "dim sum", "seafood", "steamboat", "bbq", "noodle", "mee", "rojak", "cendol", "satay", "pizza",
+    "dewan makan", "dining hall", "cafeteria", "kafeteria", "the store", "mart", "kedai serbaneka", "pasaraya",
 ]}
 
 
@@ -164,12 +165,16 @@ def main(pbf: str, out: str) -> None:
     H().apply_file(pbf, locations=True)
 
     # Chains found in the data: national ones, and the biggest few in each area.
-    total: dict[str, int] = {}
-    by_cell: dict[tuple[int, int], dict[str, int]] = {}
+    # Outlets are counted once per ~1 km spot, so one place mapped many times is not a "chain".
+    spots: dict[str, set] = {}
     for cat, key, _, _, lat, lon in pending:
-        total[key] = total.get(key, 0) + 1
-        cell = by_cell.setdefault((int(lat // CELL_DEG), int(lon // CELL_DEG)), {})
-        cell[key] = cell.get(key, 0) + 1
+        spots.setdefault(key, set()).add((round(lat, 2), round(lon, 2)))
+    total = {k: len(v) for k, v in spots.items()}
+    by_cell: dict[tuple[int, int], dict[str, int]] = {}
+    for key, ss in spots.items():
+        for la, lo in ss:
+            cell = by_cell.setdefault((int(la // CELL_DEG), int(lo // CELL_DEG)), {})
+            cell[key] = cell.get(key, 0) + 1
     chains = {k for k, n in total.items() if n >= AUTO_NATIONAL}
     for cell in by_cell.values():
         chains |= {k for k, n in sorted(cell.items(), key=lambda kv: -kv[1])[:LOCAL_TOP] if n >= AUTO_LOCAL}
