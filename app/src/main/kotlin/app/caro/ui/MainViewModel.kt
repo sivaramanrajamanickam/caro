@@ -367,6 +367,45 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val liveReports = c.roadReports.live
     /** Where the first tap happened; null = panel closed. */
     private val _reportAt = MutableStateFlow<Pair<LatLng, Double?>?>(null); val reportAt = _reportAt.asStateFlow()
+
+    // ---------- Nearby: petrol, food, coffee, marts, mosques, R&R ----------
+    data class NearbyUi(val category: app.caro.core.places.PoiCategory? = null, val hits: List<app.caro.core.places.PoiHit> = emptyList(),
+                        val loading: Boolean = false, val onRoute: Boolean = false)
+    private val _nearby = MutableStateFlow<NearbyUi?>(null); val nearby = _nearby.asStateFlow()
+    val pois = c.pois.all
+
+    fun openNearby() {
+        _nearby.value = NearbyUi(onRoute = drive.value.mode == DriveMode.NAVIGATING && drive.value.route != null)
+        if (pois.value.isEmpty()) viewModelScope.launch { c.pois.refresh(c.network.online.value) }
+    }
+    fun closeNearby() { _nearby.value = null }
+    fun nearbyBack() { _nearby.update { it?.copy(category = null, hits = emptyList()) } }
+    fun pickNearbyCategory(cat: app.caro.core.places.PoiCategory) {
+        _nearby.update { it?.copy(category = cat, loading = true, hits = emptyList()) }
+        viewModelScope.launch {
+            val d = drive.value
+            val route = d.route?.route
+            val along = d.nav?.distanceAlongM
+            val here = (d.lastFix ?: _location.value)?.position
+            val all = pois.value
+            val (hits, onRoute) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                val ahead = if (d.mode == DriveMode.NAVIGATING && route != null && along != null)
+                    app.caro.core.places.Pois.ahead(route.line, along, all, cat) else emptyList()
+                if (ahead.isNotEmpty()) ahead to true
+                else (here?.let { app.caro.core.places.Pois.near(it, all, cat) } ?: emptyList()) to false
+            }
+            _nearby.update { if (it?.category == cat) it.copy(hits = hits, loading = false, onRoute = onRoute) else it }
+        }
+    }
+    fun pickNearby(h: app.caro.core.places.PoiHit) {
+        _nearby.value = null
+        val name = PoiLook.brandName(h.poi.brand)?.let { b -> if (h.poi.name.isBlank() || h.poi.name == b) b else h.poi.name } ?: h.poi.name.ifBlank { h.poi.category.label }
+        if (drive.value.mode == DriveMode.NAVIGATING) {
+            _toast.value = "Adding $name…"
+            viewModelScope.launch { _toast.value = c.navigation.insertStop(h.poi.position, name) ?: "Stop added: $name. Then on to your destination." }
+        } else choose(Destination(name, h.poi.category.label, h.poi.position))
+    }
+    fun nearbyOther() { _nearby.value = null; if (drive.value.mode == DriveMode.NAVIGATING) addStopWhileDriving() else go(Screen.SEARCH) }
     fun beginReport() {
         val nav = c.navigation.reportPosition()
         val at = nav?.first ?: _location.value?.position

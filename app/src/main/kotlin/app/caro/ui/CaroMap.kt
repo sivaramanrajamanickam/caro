@@ -80,6 +80,15 @@ class CaroMapController(private val map: MapLibreMap, private val style: Style, 
         style.addSource(GeoJsonSource(SRC_DEST))
         style.addSource(GeoJsonSource(SRC_TRAIL))
         style.addSource(GeoJsonSource(SRC_REPORTS))
+        style.addSource(GeoJsonSource(SRC_POIS))
+        style.addSource(GeoJsonSource(SRC_POI_HITS))
+        val density = view.resources.displayMetrics.density
+        app.caro.core.places.PoiCategory.entries.forEach { c -> runCatching { style.addImage("poi-${c.code}", PoiLook.bitmap(c, density)) } }
+        // Places (petrol, food, mosques...): a brand-coloured dot with an icon, once zoomed in to street level.
+        style.addLayer(CircleLayer("pois-bg", SRC_POIS).withProperties(PropertyFactory.circleRadius(11f), PropertyFactory.circleColor(Expression.get("c")),
+            PropertyFactory.circleStrokeColor("#FFFFFF"), PropertyFactory.circleStrokeWidth(1.5f)).apply { minZoom = 14f })
+        style.addLayer(org.maplibre.android.style.layers.SymbolLayer("pois-icon", SRC_POIS).withProperties(
+            PropertyFactory.iconImage(Expression.get("i")), PropertyFactory.iconAllowOverlap(true), PropertyFactory.iconIgnorePlacement(true)).apply { minZoom = 14f })
         style.addLayer(LineLayer("alt-casing", SRC_ALT).withProperties(
             PropertyFactory.lineColor("#7A8AA6"), PropertyFactory.lineWidth(9f), PropertyFactory.lineCap(Property.LINE_CAP_ROUND), PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND)))
         style.addLayer(LineLayer(LAYER_ALT, SRC_ALT).withProperties(
@@ -98,6 +107,13 @@ class CaroMapController(private val map: MapLibreMap, private val style: Style, 
             PropertyFactory.circleColor(Expression.get("c")), PropertyFactory.circleOpacity(0.25f)))
         style.addLayer(CircleLayer("reports", SRC_REPORTS).withProperties(PropertyFactory.circleRadius(7f), PropertyFactory.circleColor(Expression.get("c")),
             PropertyFactory.circleStrokeColor("#FFFFFF"), PropertyFactory.circleStrokeWidth(2.5f)))
+        // The places listed by the Nearby button: bigger, at every zoom, the first one with a halo.
+        style.addLayer(CircleLayer("poi-hits-halo", SRC_POI_HITS).withProperties(PropertyFactory.circleRadius(Expression.get("r")),
+            PropertyFactory.circleColor(Expression.get("c")), PropertyFactory.circleOpacity(0.25f)))
+        style.addLayer(CircleLayer("poi-hits", SRC_POI_HITS).withProperties(PropertyFactory.circleRadius(13f), PropertyFactory.circleColor(Expression.get("c")),
+            PropertyFactory.circleStrokeColor("#FFFFFF"), PropertyFactory.circleStrokeWidth(3f)))
+        style.addLayer(org.maplibre.android.style.layers.SymbolLayer("poi-hits-icon", SRC_POI_HITS).withProperties(
+            PropertyFactory.iconImage(Expression.get("i")), PropertyFactory.iconAllowOverlap(true), PropertyFactory.iconIgnorePlacement(true)))
         map.uiSettings.isCompassEnabled = true
         map.uiSettings.setCompassMargins(0, 380, 24, 0)
         map.uiSettings.isAttributionEnabled = true
@@ -270,6 +286,23 @@ class CaroMapController(private val map: MapLibreMap, private val style: Style, 
         }))
     }
 
+    private fun poiFeature(p: app.caro.core.places.Poi) =
+        Feature.fromGeometry(Point.fromLngLat(p.position.lon, p.position.lat)).also { f ->
+            f.addStringProperty("c", PoiLook.hex(p.category, p.brand)); f.addStringProperty("i", "poi-${p.category.code}")
+        }
+
+    /** All places, as small icons when zoomed in. */
+    fun showPois(pois: List<app.caro.core.places.Poi>) = runCatching {
+        style.getSourceAs<GeoJsonSource>(SRC_POIS)?.setGeoJson(FeatureCollection.fromFeatures(pois.map { poiFeature(it) }))
+    }
+
+    /** The places the Nearby panel lists (empty to clear). */
+    fun showPoiHits(hits: List<app.caro.core.places.PoiHit>) = runCatching {
+        style.getSourceAs<GeoJsonSource>(SRC_POI_HITS)?.setGeoJson(FeatureCollection.fromFeatures(hits.mapIndexed { i, h ->
+            poiFeature(h.poi).also { it.addNumberProperty("r", if (i == 0) 24f else 0f) }
+        }))
+    }
+
     fun showTrail(points: List<LatLng>) {
         style.getSourceAs<GeoJsonSource>(SRC_TRAIL)?.setGeoJson(
             if (points.size < 2) FeatureCollection.fromFeatures(emptyList())
@@ -300,6 +333,7 @@ class CaroMapController(private val map: MapLibreMap, private val style: Style, 
     companion object {
         private const val SRC_ALT = "caro-alt"; private const val SRC_SEL = "caro-sel"; private const val SRC_DEST = "caro-dest"; private const val SRC_TRAIL = "caro-trail"
         private const val SRC_REPORTS = "caro-reports"
+        private const val SRC_POIS = "caro-pois"; private const val SRC_POI_HITS = "caro-poi-hits"
         const val LAYER_ALT = "alt-line"
     }
 }

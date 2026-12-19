@@ -1,4 +1,4 @@
-name: Road network (offline re-routing)
+name: Road network and places (offline re-routing, Nearby)
 
 # Monthly (and by hand): cut Peninsular Malaysia's car roads from OpenStreetMap into ~0.2-degree tiles for the app's
 # offline route finder. Published on the "roadnet-latest" release; the phone downloads only the tiles along a trip.
@@ -31,6 +31,8 @@ jobs:
           ls -l /tmp/my.osm.pbf
       - name: Build tiles
         run: python routing/build_graph.py /tmp/my.osm.pbf dist/roadnet --tile 0.2
+      - name: Build places (petrol, food, coffee, marts, mosques, R&R)
+        run: python routing/build_pois.py /tmp/my.osm.pbf dist/pois-my.tsv.gz
       - name: Publish to the roadnet-latest release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -40,4 +42,4 @@ jobs:
               --notes "Car roads of Peninsular Malaysia in tiles, rebuilt monthly from OpenStreetMap (ODbL, © OpenStreetMap contributors). Downloaded by the CARO app along each trip; nothing to install by hand."
           # Tiles first, the listing last, so a phone never sees a listing for tiles that aren't up yet.
           ls dist/roadnet/*.bin.gz | xargs -n 50 gh release upload roadnet-latest --clobber
-          gh release upload roadnet-latest dist/roadnet/tiles.json --clobber
+          gh release upload roadnet-latest dist/roadnet/tiles.json dist/pois-my.tsv.gz --clobber

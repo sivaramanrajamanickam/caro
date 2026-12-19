@@ -83,6 +83,7 @@ class AppContainer(ctx: Context) {
 
     val roadReports = app.caro.engine.RoadReportsRepo(supabase)
     val offlineRouting = app.caro.engine.OfflineRouting(ctx)
+    val pois = app.caro.engine.PoiStore(ctx)
     val routing = RoutingRepository(db, settings, osrm, weather, supabase, candidatesPerCheck).also {
         it.roadReports = roadReports
         it.offlineRouter = { offlineRouting.router() }
@@ -104,6 +105,7 @@ class AppContainer(ctx: Context) {
         // Signal back (and app start): finish any route map or road network download that was cut off.
         scope.launch {
             network.online.collect { on ->
+                runCatching { pois.refresh(on) }
                 if (!on) return@collect
                 runCatching { offlineMaps.resume() }
                 offlineRouting.lastRoute.takeIf { it.size >= 2 }?.let { prepareOfflineRouting(it) }

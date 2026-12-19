@@ -250,3 +250,9 @@ The app (optional, Settings) downloads it with WorkManager (Wi-Fi only by defaul
 - **Speed limits:** `SpeedLimitProfile.along(route, graph)` matches any route (server or phone) to the road network
   every 30 m; the drive screen shows a limit sign, turns the speed red when 5+ over, and says "Speed limit N" once when
   10+ over for 5 s.
+- **Nearby (places):** `routing/build_pois.py` (in `road-network.yml`) writes `pois-my.tsv.gz` (petrol by brand, EV,
+  big food / coffee / convenience brands, mosques and surau, R&R) from OpenStreetMap. `engine/PoiStore` keeps it on the
+  phone (refreshed monthly). `core/places/Pois.ahead` lists the next places within 1.5 km of the route in the next
+  80 km with a detour estimate; `Pois.near` is used when not on a route. The Nearby button (replaces "Stop"; its
+  "Other" tile opens search) shows category tiles, then the list; picking one adds it as a stop. Map icons are our own
+  (brand colour + category icon), not company logos.

@@ -1,6 +1,7 @@
 package app.caro.ui
 
 import androidx.compose.material.icons.filled.AddLocationAlt
+import androidx.compose.material.icons.filled.LocalGasStation
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.runtime.setValue
@@ -113,7 +114,7 @@ private fun LaneRow(lanes: List<Lane>) {
 @Composable
 fun NavOverlay(d: DriveUi, following: Boolean, viewMode: ViewMode, onToggleView: () -> Unit, onRecenter: () -> Unit, onEnd: () -> Unit, onAccept: () -> Unit, onDecline: () -> Unit,
                inPip: Boolean = false, onPip: (() -> Unit)? = null, onReport: (() -> Unit)? = null, sos: (@Composable () -> Unit)? = null,
-               online: Boolean = true, onAddStop: (() -> Unit)? = null) {
+               online: Boolean = true, onNearby: (() -> Unit)? = null) {
     if (inPip) { PipOverlay(d); return }
     androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxSize()) {
         // Sideways: keep the instruction card on the left so the road ahead stays visible.
@@ -201,8 +202,8 @@ fun NavOverlay(d: DriveUi, following: Boolean, viewMode: ViewMode, onToggleView:
                 sos?.invoke()
                 // Report (accident, jam, police...): first of two taps.
                 if (onReport != null) MapButton(Icons.Filled.Campaign, "Report", "Report something on the road", onReport, tint = Color(0xFFE5462E))
-                // Add a stop on the way (petrol, food, pick-up): CARO routes there first, then on to the destination.
-                if (onAddStop != null && d.mode == DriveMode.NAVIGATING) MapButton(Icons.Filled.AddLocationAlt, "Stop", "Add a stop on the way", onAddStop)
+                // Petrol, food, coffee, mosques... ahead on the way (and "Other" to search any stop): picked one becomes a stop.
+                if (onNearby != null) MapButton(Icons.Filled.LocalGasStation, "Nearby", "Petrol, food, coffee, mosques on the way", onNearby, tint = Color(0xFFF57C00))
                 // Small floating window, so you can use WhatsApp/music and still see the next turn.
                 if (onPip != null) MapButton(Icons.Filled.PictureInPictureAlt, "Mini", "Small floating window", onPip)
                 if (!following) MapButton(Icons.Filled.MyLocation, "Centre", "Re-centre on the car", onRecenter)

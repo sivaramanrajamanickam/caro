@@ -25,6 +25,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Campaign
+import androidx.compose.material.icons.filled.LocalGasStation
 import androidx.compose.material.icons.filled.FiberManualRecord
 import androidx.compose.material.icons.filled.Insights
 import androidx.compose.material.icons.filled.MyLocation
@@ -70,6 +71,8 @@ fun HomeScreen(vm: MainViewModel) {
     val inPip by app.caro.MainActivity.inPip.collectAsState()
     val reportAt by vm.reportAt.collectAsState()
     val liveReports by vm.liveReports.collectAsState()
+    val nearby by vm.nearby.collectAsState()
+    val pois by vm.pois.collectAsState()
     val ctx = androidx.compose.ui.platform.LocalContext.current
     var centredOnce by remember { mutableStateOf(false) }
     val styleUrl = settings?.server?.tileStyleUrl ?: app.caro.data.ServerConfig.DEFAULT_TILES
@@ -116,6 +119,20 @@ fun HomeScreen(vm: MainViewModel) {
         }
 
         LaunchedEffect(map, liveReports) { map?.showReports(liveReports) }
+        LaunchedEffect(map, pois) { map?.showPois(pois) }
+        LaunchedEffect(map, nearby?.hits) {
+            val m = map ?: return@LaunchedEffect
+            val hits = nearby?.hits.orEmpty()
+            m.showPoiHits(hits)
+            // Not driving: show where they are.
+            if (hits.isNotEmpty() && drive.mode == DriveMode.IDLE) m.fit(hits.map { it.poi.position } + listOfNotNull(loc?.position), 900)
+        }
+        val nearbyPanel: @Composable () -> Unit = {
+            nearby?.let { n ->
+                NearbyPanel(n.category, n.hits, n.loading, n.onRoute, pois.isNotEmpty(), onCategory = vm::pickNearbyCategory, onPick = vm::pickNearby,
+                    onBack = vm::nearbyBack, onOther = vm::nearbyOther, onClose = vm::closeNearby)
+            }
+        }
         LaunchedEffect(loc != null, drive.mode) {
             while (loc != null && drive.mode == DriveMode.IDLE) { vm.refreshNearbyReports(); kotlinx.coroutines.delay(180_000) }
         }
@@ -126,11 +143,12 @@ fun HomeScreen(vm: MainViewModel) {
                 onRecenter = { map?.follow(viewMode); following = true },
                 onEnd = vm::endDrive, onAccept = { vm.c.navigation.acceptSuggestion() }, onDecline = { vm.c.navigation.declineSuggestion() },
                 inPip = inPip, onPip = (ctx as? app.caro.MainActivity)?.let { a -> { a.enterPip() } }, onReport = vm::beginReport, sos = { SosButton(vm) },
-                online = online, onAddStop = vm::addStopWhileDriving)
+                online = online, onNearby = vm::openNearby)
             if (!inPip) Box(Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 120.dp).panelWidth()) { SosBanner(vm) }
             if (reportAt != null && !inPip) Box(Modifier.align(Alignment.BottomCenter).panelWidth().navigationBarsPadding()) {
                 ReportPanel(onPick = vm::sendReport, onClose = vm::cancelReport)
             }
+            if (nearby != null && reportAt == null && !inPip) Box(Modifier.align(Alignment.BottomCenter).panelWidth().navigationBarsPadding()) { nearbyPanel() }
             return@Box
         }
 
@@ -183,6 +201,7 @@ fun HomeScreen(vm: MainViewModel) {
                         // Preview the driving view without starting navigation: tap cycles 3D / 2D heading-up / north-up / free map.
                         SosButton(vm)
                         MapButton(Icons.Filled.Campaign, "Report", "Report something on the road", vm::beginReport, tint = Color(0xFFE5462E))
+                        MapButton(Icons.Filled.LocalGasStation, "Nearby", "Petrol, food, coffee, mosques nearby", vm::openNearby, tint = Color(0xFFF57C00))
                         MapButton(browseView?.icon() ?: FreeMapIcon, browseView?.word() ?: "Free", "Map view, tap to change", {
                             browseView = when (browseView) { null -> ViewMode.DRIVE_3D; ViewMode.NORTH_UP -> null; else -> browseView!!.next() }
                             val v = browseView
@@ -200,6 +219,7 @@ fun HomeScreen(vm: MainViewModel) {
         if (reportAt != null) Box(Modifier.align(Alignment.BottomCenter).panelWidth().navigationBarsPadding()) {
             ReportPanel(onPick = vm::sendReport, onClose = vm::cancelReport)
         }
+        if (nearby != null && reportAt == null) Box(Modifier.align(Alignment.BottomCenter).panelWidth().navigationBarsPadding()) { nearbyPanel() }
         Box(Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 70.dp).panelWidth()) { SosBanner(vm) }
     }
 }
