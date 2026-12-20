@@ -20,18 +20,26 @@ class NetworkMonitor(ctx: Context) {
     /** Requests to our servers failing in a row (very weak signal often still says "connected"). */
     @Volatile private var failures = 0
 
-    private fun current(): Boolean = runCatching {
-        cm.getNetworkCapabilities(cm.activeNetwork)?.let {
-            it.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) && it.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
-        } == true
+    /** What the default network's last callback said; null before the first callback (then Android is asked). */
+    @Volatile private var tracked: Boolean? = null
+
+    private fun query(): Boolean = runCatching {
+        cm.getNetworkCapabilities(cm.activeNetwork)?.let { valid(it) } == true
     }.getOrDefault(true)
+
+    private fun valid(c: NetworkCapabilities) =
+        c.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) && c.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+
+    // Asking Android "what's active now" inside onLost can still return the network that was just lost (so the dot
+    // stayed green after Wi-Fi was turned off). The callbacks themselves are trusted instead.
+    private fun current(): Boolean = tracked ?: query()
 
     init {
         runCatching {
             cm.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
-                override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) { update() }
-                override fun onLost(network: Network) { update() }
-                override fun onAvailable(network: Network) { update() }
+                override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) { tracked = valid(caps); update() }
+                override fun onLost(network: Network) { tracked = false; update() }
+                override fun onUnavailable() { tracked = false; update() }
             })
         }
     }

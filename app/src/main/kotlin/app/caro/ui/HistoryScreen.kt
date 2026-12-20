@@ -14,7 +14,13 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Sync
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -39,6 +45,16 @@ fun HistoryScreen(vm: MainViewModel, onBack: () -> Unit) {
     val summary by vm.outcomes.collectAsState()
     val learned by vm.learnedSegments.collectAsState()
     val settings by vm.settings.collectAsState()
+    var forget by remember { mutableStateOf<app.caro.data.JourneyEntity?>(null) }
+    forget?.let { j ->
+        AlertDialog(onDismissRequest = { forget = null },
+            title = { Text("Delete this trip from learning?") },
+            text = { Text("Use this for test drives (fake-location apps) or trips that weren't real driving. Its road times are removed, " +
+                "what this phone learned on those roads is rebuilt from your other trips, and its shared summaries are deleted from the server " +
+                "if they haven't been merged yet. This can't be undone.") },
+            confirmButton = { TextButton(onClick = { vm.forgetTrip(j.id); forget = null }) { Text("Delete", color = MaterialTheme.colorScheme.error) } },
+            dismissButton = { TextButton(onClick = { forget = null }) { Text("Cancel") } })
+    }
     Scaffold(topBar = {
         TopAppBar(title = { Text("Trips & learning") }, navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } },
             actions = { IconButton(onClick = { vm.processNow() }) { Icon(Icons.Filled.Sync, "Process now") } })
@@ -72,6 +88,7 @@ fun HistoryScreen(vm: MainViewModel, onBack: () -> Unit) {
                             Text((if (j.mode.startsWith(app.caro.engine.MOTO_PREFIX)) "🏍 " else "") + if (j.mode.endsWith("RECORD_ONLY")) "Recorded drive" else (j.destName ?: "Trip"), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
                             Text(java.time.Instant.ofEpochMilli(j.startedMs).atZone(java.time.ZoneId.systemDefault()).format(java.time.format.DateTimeFormatter.ofPattern("d MMM, h:mm a")),
                                 style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            if (j.status != "ACTIVE") IconButton(onClick = { forget = j }) { Icon(Icons.Filled.Delete, "Delete trip from learning") }
                         }
                         Row(Modifier.padding(top = 4.dp)) {
                             j.predictedS?.let { Text("Predicted ${mins(it)}", style = MaterialTheme.typography.bodyMedium); Spacer(Modifier.width(12.dp)) }

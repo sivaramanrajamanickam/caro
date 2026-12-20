@@ -356,6 +356,12 @@ class SupabaseClient(private val server: () -> ServerConfig) {
         return out
     }
 
+    /** Removes one of this phone's trips from the shared inbox (if the nightly job hasn't used it yet). Rows removed. */
+    suspend fun forget(driverHash: String, journeyHash: String): Int {
+        val body = buildJsonObject { put("p_driver", driverHash); put("p_journey", journeyHash) }
+        return Http.post("${base()}/rpc/forget_journey", body.toString(), headers()).trim().toIntOrNull() ?: 0
+    }
+
     /** Last-30-minute summary per segment from other drivers (server function live_segments). */
     suspend fun live(segmentIds: Collection<String>, driverHash: String): Map<String, LiveState> {
         if (segmentIds.isEmpty()) return emptyMap()

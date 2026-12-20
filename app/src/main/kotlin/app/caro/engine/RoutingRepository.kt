@@ -181,7 +181,7 @@ class RoutingRepository(
             if (local == null || !local.covers(origin) || !local.covers(destination)) runCatching { prepareCorridor?.invoke(listOf(origin, destination)) }
         }
         val gen = CandidateGenerator({ pts, alts, ex -> fetchRoutes(pts, alts, ex, startBearing, vehicle) })
-        val res = gen.generate(CandidateRequest(origin, destination, wanted, exclude, shortcuts = shortcuts,
+        val res = gen.generate(CandidateRequest(origin, destination, wanted, exclude, shortcuts = shortcuts, tollFreeOption = !moto,
             timeBudgetMs = if (isOnline()) 9_000 else 4_000))
         val offline = usedOffline
         val wx = if (offline) null else weather.current(origin)

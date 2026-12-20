@@ -158,8 +158,12 @@ fun RouteSheet(vm: MainViewModel, plan: PlanUi, mode: RouteMode, prefs: Personal
             plan.error?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(20.dp)) }
             val ranked = plan.result?.ranked.orEmpty()
             Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(horizontal = 14.dp)) {
+                fun tolled(r: RankedRoute) = r.evaluation.tollPlazas > 0 || (r.evaluation.toll?.sen ?: 0) > 0 ||
+                    r.evaluation.route.segments.any { "toll" in it.classes }
+                val someTolled = ranked.any { tolled(it) }
                 ranked.forEachIndexed { i, r -> RouteCard(i, r, i == plan.selected, onClick = { vm.select(i) },
-                    whatIfKmh = if (whatIfOpen && st?.whatIfEnabled == true) whatIfKmh.toDouble() else null) }
+                    whatIfKmh = if (whatIfOpen && st?.whatIfEnabled == true) whatIfKmh.toDouble() else null,
+                    noTolls = someTolled && !tolled(r)) }
                 plan.result?.let { res ->
                     Text(buildString {
                         append("${ranked.size} routes compared from ${res.requests} routing requests in ${"%.1f".format(res.computedMs / 1000.0)} s")
@@ -242,7 +246,7 @@ private fun PrefsPanel(p: PersonalPrefs, onChange: (PersonalPrefs) -> Unit) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun RouteCard(i: Int, r: RankedRoute, selected: Boolean, onClick: () -> Unit, whatIfKmh: Double? = null) {
+fun RouteCard(i: Int, r: RankedRoute, selected: Boolean, onClick: () -> Unit, whatIfKmh: Double? = null, noTolls: Boolean = false) {
     val e = r.evaluation
     var expanded by remember { mutableStateOf(false) }
     Card(
@@ -287,6 +291,7 @@ fun RouteCard(i: Int, r: RankedRoute, selected: Boolean, onClick: () -> Unit, wh
                     toll != null && toll.free -> Tag("No toll (motorcycle)", Color(0xFF2E7D32))
                     toll != null -> Tag("Toll RM ${"%.2f".format(toll.rm)}" + (if (e.tollPlazas > toll.plazasPriced) "+" else ""), Color(0xFF6D4C41))
                     e.tollPlazas > 0 -> Tag("${e.tollPlazas} toll plaza${if (e.tollPlazas > 1) "s" else ""}", Color(0xFF6D4C41))
+                    noTolls -> Tag("No tolls", Color(0xFF2E7D32))
                 }
                 app.caro.core.route.Bypass.on(e.route).firstOrNull()?.let { b ->
                     Tag((if (b.confirmed) "via " else "likely bypass: ") + b.name.take(28), Color(0xFF00796B))

@@ -124,6 +124,48 @@ class LearningRepository(
             note = "${rows.size} road segments learned" + if (rows.count { !it.accepted } > 0) ", ${rows.count { !it.accepted }} held back as unusual" else ""))
     }
 
+    /**
+     * Takes a trip out of learning (e.g. a test drive with a fake-location app): its road times, GPS points and record
+     * go, this phone's learned times for those roads are rebuilt from the remaining trips, and its shared summaries are
+     * removed from the server if the nightly job hasn't merged them yet. Returns a short message.
+     */
+    suspend fun forget(journeyId: String): String {
+        val j = db.journeys().get(journeyId) ?: return "Trip not found"
+        val moto = j.mode.startsWith(MOTO_PREFIX)
+        val origin = if (moto) "moto" else "local"
+        val rows = db.learning().traversalsOf(journeyId)
+        val segments = rows.map { it.segmentId }.distinct()
+        val wasShared = rows.any { it.uploaded } && !moto
+        db.learning().deleteTraversalsOf(journeyId)
+        db.journeys().deleteFixesOf(journeyId); db.journeys().deleteCandidatesOf(journeyId); db.journeys().deleteJourney(journeyId)
+        val now = System.currentTimeMillis()
+        for (chunk in segments.chunked(500)) {
+            db.learning().deleteStatsOf(chunk, origin)
+            val rest = db.learning().acceptedOn(chunk)
+            val modes = rest.map { it.journeyId }.distinct().associateWith { db.journeys().get(it)?.mode.orEmpty() }
+            val stats = LinkedHashMap<String, app.caro.core.predict.BucketStat>()
+            for (t in rest) {
+                if ((modes[t.journeyId]?.startsWith(MOTO_PREFIX) == true) != moto || t.normalisedS <= 0 || t.weight <= 0) continue
+                val key = "${t.segmentId}|${t.dayKey}|${t.bucket}|${t.condition}"
+                val cur = stats[key] ?: app.caro.core.predict.BucketStat(t.segmentId, t.dayKey, t.bucket,
+                    runCatching { Condition.valueOf(t.condition) }.getOrDefault(Condition.NORMAL))
+                stats[key] = cur.add(t.normalisedS, t.weight, minOf(t.entryMs, now), newDriver = cur.journeys == 0)
+            }
+            db.learning().upsertStats(stats.values.map { it.toEntity(origin) })
+        }
+        var msg = "Trip removed from learning (${segments.size} road pieces re-learned from your other trips)"
+        if (wasShared) {
+            val s = settings.current()
+            val removed = runCatching { supabase.forget(driverHash(s.driverId), journeyId.hashCode().toString(16)) }
+            msg += when {
+                removed.isFailure -> ". Couldn't reach the shared database to remove its summaries: try again with internet"
+                removed.getOrDefault(0) > 0 -> ", and its ${removed.getOrDefault(0)} shared summaries were deleted"
+                else -> ". Its shared summaries were already merged last night (one trip among many, it fades out over time)"
+            }
+        }
+        return msg
+    }
+
     suspend fun sync(): Int {
         val s = settings.current()
         if (!s.shareAnonymous || !supabase.configured || !s.consentGiven) return 0

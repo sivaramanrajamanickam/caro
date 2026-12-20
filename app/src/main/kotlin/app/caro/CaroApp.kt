@@ -87,7 +87,8 @@ class AppContainer(ctx: Context) {
     val routing = RoutingRepository(db, settings, osrm, weather, supabase, candidatesPerCheck).also {
         it.roadReports = roadReports
         it.offlineRouter = { offlineRouting.router() }
-        it.tollTable = { pois.tolls }
+        // Toll prices not loaded yet (first start, or the file was still downloading): fetch them for the next plan.
+        it.tollTable = { pois.tolls ?: null.also { scope.launch { runCatching { pois.refresh(network.online.value) } } } }
         it.isOnline = { network.online.value }
         // Motorcycle routing on the phone: road network around the server's car route (or the straight line when
         // there's no server), which covers the rider's own lanes and short cuts nearby.

@@ -79,6 +79,7 @@ class NavigationController(
     private var scheduler: RecheckScheduler? = null
     private val stability = StabilityPolicy()
     private var journeyId: String? = null
+    @Volatile private var mockFixes = 0
     private var destination: LatLng? = null
     private val buffer = ArrayList<GpsFixEntity>()
     private var recheckJob: Job? = null
@@ -200,10 +201,16 @@ class NavigationController(
         val id = journeyId ?: return
         flush()
         val reroutes = _ui.value.reroutes
+        // A fake-location (mock) drive is kept in the list but never learned from or shared.
+        val mock = mockFixes >= 3
+        mockFixes = 0
         journeyId = null
         scope.launch(Dispatchers.IO) {
             delay(300)
-            db.journeys().get(id)?.let { db.journeys().upsert(it.copy(endedMs = System.currentTimeMillis(), status = "ENDED", reroutes = reroutes)) }
+            db.journeys().get(id)?.let {
+                db.journeys().upsert(it.copy(endedMs = System.currentTimeMillis(), reroutes = reroutes,
+                    status = if (mock) "PROCESSED" else "ENDED", note = if (mock) "Fake-location test drive: not learned" else it.note))
+            }
             LearnWorker.enqueue(ctx)
         }
     }
@@ -379,6 +386,7 @@ class NavigationController(
 
     private fun handleFix(fix: Fix) {
         val id = journeyId ?: return
+        if (fix.mock) mockFixes++
         buffer += GpsFixEntity(journeyId = id, timeMs = fix.timeMs, lat = fix.position.lat, lon = fix.position.lon,
             accuracyM = fix.accuracyM.toFloat(), speedMps = fix.speedMps?.toFloat(), bearingDeg = fix.bearingDeg?.toFloat())
         if (buffer.size >= 15) flush()

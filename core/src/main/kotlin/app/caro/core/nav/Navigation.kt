@@ -19,6 +19,7 @@ data class Fix(
     val speedMps: Double?,
     val bearingDeg: Double?,
     val altitudeM: Double? = null,        // GPS height, when the phone gives one (barometer is read separately)
+    val mock: Boolean = false,            // from a fake-location app (test drives): never learned from
 )
 
 data class NavState(

@@ -179,6 +179,9 @@ interface JourneyDao {
     @Query("SELECT COUNT(*) FROM gps_fixes WHERE journeyId = :id") suspend fun fixCount(id: String): Int
     @Query("DELETE FROM gps_fixes WHERE journeyId IN (SELECT id FROM journeys WHERE status = 'PROCESSED' AND endedMs < :beforeMs)")
     suspend fun purgeOldFixes(beforeMs: Long)
+    @Query("DELETE FROM journeys WHERE id = :id") suspend fun deleteJourney(id: String)
+    @Query("DELETE FROM journey_candidates WHERE journeyId = :id") suspend fun deleteCandidatesOf(id: String)
+    @Query("DELETE FROM gps_fixes WHERE journeyId = :id") suspend fun deleteFixesOf(id: String)
     @Query("DELETE FROM journeys") suspend fun deleteAllJourneys()
     @Query("DELETE FROM journey_candidates") suspend fun deleteAllCandidates()
     @Query("DELETE FROM gps_fixes") suspend fun deleteAllFixes()
@@ -201,6 +204,9 @@ interface LearningDao {
     @Query("SELECT * FROM shortcuts") suspend fun shortcuts(): List<ShortcutEntity>
     @Upsert suspend fun upsertShortcut(s: ShortcutEntity)
     @Query("DELETE FROM segment_traversals") suspend fun deleteTraversals()
+    @Query("DELETE FROM segment_traversals WHERE journeyId = :id") suspend fun deleteTraversalsOf(id: String)
+    @Query("DELETE FROM segment_stats WHERE segmentId IN (:ids) AND origin = :origin") suspend fun deleteStatsOf(ids: List<String>, origin: String)
+    @Query("SELECT * FROM segment_traversals WHERE segmentId IN (:ids) AND accepted = 1 ORDER BY entryMs") suspend fun acceptedOn(ids: List<String>): List<TraversalEntity>
     @Query("DELETE FROM segment_stats WHERE origin IN ('local', 'moto')") suspend fun deleteLocalStats()
     @Query("DELETE FROM shortcuts") suspend fun deleteShortcuts()
 }

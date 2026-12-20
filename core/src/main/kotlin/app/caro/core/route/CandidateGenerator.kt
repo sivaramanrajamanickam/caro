@@ -24,6 +24,8 @@ data class CandidateRequest(
     val originBearing: Double? = null,
     /** Driver-discovered shortcuts for this origin/destination area, as via points. */
     val shortcuts: List<List<LatLng>> = emptyList(),
+    /** When every route found uses toll roads, also look for the best toll-free one (shown if not a big detour). */
+    val tollFreeOption: Boolean = false,
 )
 
 data class CandidateResult(val routes: List<CandidateRoute>, val requests: Int, val rejected: Map<String, Int>)
@@ -61,6 +63,12 @@ class CandidateGenerator(
         }
 
         fetch(listOf(req.origin, req.destination), 3, req.exclude).forEach(::consider)
+        if (req.tollFreeOption && "toll" !in req.exclude && kept.isNotEmpty() && kept.all { r -> r.segments.any { "toll" in it.classes } }) {
+            requests++
+            runCatching { fetch(listOf(req.origin, req.destination), 0, req.exclude + "toll") }.getOrNull()?.firstOrNull()
+                ?.takeIf { r -> r.segments.none { "toll" in it.classes } }
+                ?.let { r -> consider(r.copy(id = "notoll-$requests")) }
+        }
         // The driver's own proven shortcuts always get evaluated (re-routed, so they stay legal).
         for (vias in req.shortcuts.take(2)) {
             requests++

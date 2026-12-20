@@ -488,6 +488,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _outcomes.value = OutcomeStats.summarise(c.db.journeys().outcomes().map { JourneyOutcome(it.predictedS!!, it.actualS!!, it.p10S ?: 0.0, it.p90S ?: Double.MAX_VALUE) })
     }
 
+    fun forgetTrip(id: String) = viewModelScope.launch {
+        _toast.value = runCatching { c.learning.forget(id) }.getOrElse { "Couldn't remove the trip: ${it.message?.take(60)}" }
+        refreshOutcomes()
+    }
+
     fun processNow() = viewModelScope.launch {
         runCatching { c.learning.processPending(); c.learning.sync() }
             .onSuccess { _toast.value = "Learning is up to date" }.onFailure { _toast.value = "Will retry when online: ${it.message?.take(50)}" }
