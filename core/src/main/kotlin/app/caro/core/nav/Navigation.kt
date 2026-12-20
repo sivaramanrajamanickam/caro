@@ -251,6 +251,8 @@ class AlertPlanner(private val route: CandidateRoute, private val evaluation: Ro
     @Volatile var reports: List<app.caro.core.score.RoadReport> = emptyList()
     /** Toll plazas on the route (distance along, plaza); set once when the route starts. */
     @Volatile var tolls: List<Pair<Double, app.caro.core.score.TollPlaza>> = emptyList()
+    /** Tolls paid along the route with their amounts (official prices); set when the route starts. */
+    @Volatile var tollCharges: List<app.caro.core.score.TollCharge> = emptyList()
 
     // ---- flyover / underpass hints (filled in from drivers' answers and the map tiles as the car approaches) ----
     private val levelHints = java.util.concurrent.ConcurrentHashMap<Int, LevelCall>()
@@ -408,10 +410,20 @@ class AlertPlanner(private val route: CandidateRoute, private val evaluation: Ro
             fire(out, key, AlertKind.REPORT, "${r.kind.spoken} ahead in ${Instructions.distance(d)}$age")
         }
         // Toll plazas: a heads-up to get the card ready.
+        // With an official price, the amount is said too (closed systems: at the exit plaza, where it's paid).
+        fun rm(sen: Int) = "RM %.2f".format(java.util.Locale.US, sen / 100.0)
+        val charges = tollCharges
         for ((at, t) in tolls) {
             val d = at - state.distanceAlongM
             if (d < 100 || d > maxOf(1000.0, v * 50)) continue
-            fire(out, "toll${at.toInt()}", AlertKind.REPORT, "Toll plaza ahead in ${Instructions.distance(d)}" + (t.name.takeIf { it.isNotBlank() }?.let { ": $it" } ?: ""))
+            val price = charges.firstOrNull { kotlin.math.abs(it.alongM - at) < 300 }?.let { ", ${rm(it.sen)}" } ?: ""
+            fire(out, "toll${at.toInt()}", AlertKind.REPORT, "Toll plaza ahead in ${Instructions.distance(d)}" + (t.name.takeIf { it.isNotBlank() }?.let { ": $it" } ?: "") + price)
+        }
+        for (c in charges) {
+            if (tolls.any { (at, _) -> kotlin.math.abs(c.alongM - at) < 300 }) continue
+            val d = c.alongM - state.distanceAlongM
+            if (d < 100 || d > maxOf(1000.0, v * 50)) continue
+            fire(out, "toll${c.alongM.toInt()}", AlertKind.REPORT, "Toll plaza ahead in ${Instructions.distance(d)}: ${c.plaza}, ${rm(c.sen)}")
         }
         // Sharp bends that are not junction turns.
         for (b in bends) {

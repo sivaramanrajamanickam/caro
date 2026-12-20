@@ -24,6 +24,7 @@ import app.caro.data.SettingsRepo
 import app.caro.location.TrackingService
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
@@ -54,6 +55,8 @@ data class DriveUi(
     val error: String? = null,
     /** Signposted limit where the car is (from the road network), null when unknown. */
     val speedLimitKmh: Int? = null,
+    /** Toll still to pay on this route (sen), null when the route has no priced tolls. */
+    val tollLeftSen: Int? = null,
 )
 
 /** Journey mode prefix for motorcycle trips (e.g. "MOTO_FASTEST"), so they learn apart from car trips. */
@@ -100,11 +103,24 @@ class NavigationController(
         return (on ?: f?.position)?.let { it to f }
     }
 
+    /** Official toll prices; set by the app container. */
+    @Volatile var tollTable: (() -> app.caro.core.score.TollTable?)? = null
+    @Volatile private var tollCharges: List<app.caro.core.score.TollCharge> = emptyList()
+
     private fun watchReports(e: RouteEvaluation) {
-        val repo = roadReports ?: return
         reportsJob?.cancel()
+        tollCharges = emptyList()
         val g = e.route.geometry; if (g.isEmpty()) return
+        val repo = roadReports
         reportsJob = scope.launch {
+            // Tolls with their prices along this route: amounts in the plaza alerts and "toll left" in the trip bar.
+            val st = settings.current()
+            val charges = if (st.motorcycle) emptyList() else withContext(Dispatchers.Default) {
+                runCatching { tollTable?.invoke()?.let { app.caro.core.score.TollPricing.charges(e.route.line, it, st.tollClass) } }.getOrNull().orEmpty()
+            }
+            tollCharges = charges
+            planner?.tollCharges = charges
+            if (repo == null) return@launch
             val tolls = runCatching { repo.tolls(g.minOf { it.lat }, g.minOf { it.lon }, g.maxOf { it.lat }, g.maxOf { it.lon }) }.getOrDefault(emptyList())
             planner?.tolls = app.caro.core.score.ReportPenalty.tollsOn(e.route.line, tolls)
             while (true) {
@@ -405,7 +421,9 @@ class NavigationController(
         }
         val state = t.update(fix)
         val limit = runCatching { speedLimitAt(state, fix) }.getOrNull()
-        _ui.update { it.copy(nav = state, lastFix = fix, recordedKm = it.recordedKm + km, speedLimitKmh = limit) }
+        val charges = tollCharges
+        val tollLeft = if (charges.isEmpty()) null else charges.filter { it.alongM > state.distanceAlongM - 30 }.sumOf { it.sen }
+        _ui.update { it.copy(nav = state, lastFix = fix, recordedKm = it.recordedKm + km, speedLimitKmh = limit, tollLeftSen = tollLeft) }
 
         runCatching { probeLevels(state.distanceAlongM, fix.timeMs) }
         runCatching { checkMissedTurns(state.distanceAlongM) }

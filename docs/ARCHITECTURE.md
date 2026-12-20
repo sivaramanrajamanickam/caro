@@ -290,3 +290,5 @@ The app (optional, Settings) downloads it with WorkManager (Wi-Fi only by defaul
 - Output gains `"flat": [[highway, plaza, sen1..sen5]]`; `TollPricing` adds a plaza's flat rate when no entry-exit
   pair prices it. Open plazas are matched to OSM booths only inside a rough area per highway; plazas from two
   highways matching the same booths are left unplaced (route shows "+").
+- While driving: `TollPricing.charges` lists each toll with where it is paid (exit plaza for closed systems, the plaza
+  for open ones). The plaza alert 1 km ahead says the amount, and the trip bar shows "Toll RM x" still to pay.

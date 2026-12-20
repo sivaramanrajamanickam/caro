@@ -126,6 +126,7 @@ class AppContainer(ctx: Context) {
     val structures = app.caro.engine.Structures(ctx, supabase)
     val navigation: NavigationController by lazy { NavigationController(ctx, db, settings, routing, speaker).also {
         it.structures = structures; it.roadReports = roadReports
+        it.tollTable = { pois.tolls }
         // Every route that becomes active (start, re-route) gets a silent offline copy of the map around it.
         it.onRouteActive = { e ->
             if (network.online.value) offlineMaps.auto(e.route.geometry, server.tileStyleUrl)

@@ -230,7 +230,8 @@ fun NavOverlay(d: DriveUi, following: Boolean, viewMode: ViewMode, onToggleView:
                                         .semantics { contentDescription = if (online) "Online" else "Offline, using the saved map" })
                                 }
                                 Text("${clock(System.currentTimeMillis() + (remaining * 1000).toLong())} · ${"%.1f".format((nav?.remainingM ?: d.route?.route?.distanceM ?: 0.0) / 1000)} km" +
-                                    (if (d.stopsLeft > 0) " · ${d.stopsLeft} more stop${if (d.stopsLeft > 1) "s" else ""}" else ""),
+                                    (if (d.stopsLeft > 0) " · ${d.stopsLeft} more stop${if (d.stopsLeft > 1) "s" else ""}" else "") +
+                                    (d.tollLeftSen?.takeIf { it > 0 }?.let { " · Toll RM ${"%.2f".format(it / 100.0)}" } ?: ""),
                                     style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 Text(nav?.currentRoad?.ifBlank { null } ?: d.destinationName.orEmpty(), style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             } else {

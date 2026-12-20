@@ -49,4 +49,13 @@ class TollPriceTests {
         val all = MeasuredLine(listOf(LatLng(2.99, 101.6), LatLng(3.46, 101.6)))
         assertEquals(550 + 200 + 200 + 160, TollPricing.price(all, table)!!.sen)
     }
+
+    @Test fun chargesArePaidAtTheExitOrAtOpenPlazas() {
+        val all = MeasuredLine(listOf(LatLng(2.99, 101.6), LatLng(3.46, 101.6)))
+        val c = TollPricing.charges(all, table)
+        assertEquals(listOf(550, 200, 200, 160), c.map { it.sen })
+        assertEquals("C", c[0].plaza)                      // closed system: paid at the exit, C
+        assertEquals(listOf("C", "Y", "Kemuning", "Sunway"), c.map { it.plaza })
+        org.junit.Assert.assertTrue(c.zipWithNext().all { (a, b) -> a.alongM < b.alongM })
+    }
 }

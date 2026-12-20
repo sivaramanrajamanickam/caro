@@ -66,6 +66,9 @@ data class TollPrice(val sen: Int, val plazasPriced: Int, val legs: List<String>
     val rm: Double get() = sen / 100.0
 }
 
+/** One toll paid: at [alongM] metres along the route, at plaza [plaza], [sen] cents, covering [plazas] plazas passed. */
+data class TollCharge(val alongM: Double, val plaza: String, val sen: Int, val plazas: Int, val label: String)
+
 object TollPricing {
     /** How close (m) a plaza's booth must be to the route to count as passed. */
     private const val NEAR_M = 40.0
@@ -75,8 +78,18 @@ object TollPricing {
      * like PLUS charges entry to exit); plazas of open-system highways charge their flat rate. Returns null if nothing is priced.
      */
     fun price(line: MeasuredLine, table: TollTable, vehicleClass: Int = 1): TollPrice? {
+        val charges = charges(line, table, vehicleClass)
+        if (charges.isEmpty()) return null
+        return TollPrice(charges.sumOf { it.sen }, charges.sumOf { it.plazas }, charges.map { it.label })
+    }
+
+    /**
+     * Each toll paid along the route, where it is paid: at the exit plaza for a closed system (entry to exit), at the
+     * plaza itself for an open one. For the drive screen (toll still to pay, spoken amount at the plaza).
+     */
+    fun charges(line: MeasuredLine, table: TollTable, vehicleClass: Int = 1): List<TollCharge> {
         val pts = line.points
-        if (pts.size < 2) return null
+        if (pts.size < 2) return emptyList()
         var s = 90.0; var w = 180.0; var n = -90.0; var e = -180.0
         for (p in pts) { s = minOf(s, p.lat); n = maxOf(n, p.lat); w = minOf(w, p.lon); e = maxOf(e, p.lon) }
         val pad = 0.002
@@ -91,10 +104,9 @@ object TollPricing {
             }
             if (best != null) passes += Pass(pl, best)
         }
-        if (passes.isEmpty()) return null
+        if (passes.isEmpty()) return emptyList()
         passes.sortBy { it.along }
-        var sen = 0; var priced = 0
-        val legs = ArrayList<String>()
+        val out = ArrayList<TollCharge>()
         var i = 0
         while (i < passes.size) {
             val h = passes[i].plaza.highway
@@ -111,18 +123,18 @@ object TollPricing {
                 if (bestEnd < 0) {
                     // Open system: a flat toll at this plaza, whatever comes before or after.
                     table.flatRate(h, passes[k].plaza.id, vehicleClass)?.let { r ->
-                        sen += r; priced++
-                        legs += "${passes[k].plaza.name.lowercase().titleCase()} RM ${"%.2f".format(r / 100.0)}"
+                        out += TollCharge(passes[k].along, passes[k].plaza.name.lowercase().titleCase(), r, 1,
+                            "${passes[k].plaza.name.lowercase().titleCase()} RM ${"%.2f".format(r / 100.0)}")
                     }
                     k++; continue
                 }
-                sen += bestRate; priced += bestEnd - k + 1
-                legs += "${passes[k].plaza.name.lowercase().titleCase()} → ${passes[bestEnd].plaza.name.lowercase().titleCase()} RM ${"%.2f".format(bestRate / 100.0)}"
+                out += TollCharge(passes[bestEnd].along, passes[bestEnd].plaza.name.lowercase().titleCase(), bestRate, bestEnd - k + 1,
+                    "${passes[k].plaza.name.lowercase().titleCase()} → ${passes[bestEnd].plaza.name.lowercase().titleCase()} RM ${"%.2f".format(bestRate / 100.0)}")
                 k = bestEnd + 1
             }
             i = j + 1
         }
-        return if (priced == 0) null else TollPrice(sen, priced, legs)
+        return out
     }
 
     private fun String.titleCase() = split(' ').joinToString(" ") { w -> w.replaceFirstChar { it.uppercase() } }
