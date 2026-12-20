@@ -292,3 +292,12 @@ The app (optional, Settings) downloads it with WorkManager (Wi-Fi only by defaul
   highways matching the same booths are left unplaced (route shows "+").
 - While driving: `TollPricing.charges` lists each toll with where it is paid (exit plaza for closed systems, the plaza
   for open ones). The plaza alert 1 km ahead says the amount, and the trip bar shows "Toll RM x" still to pay.
+
+## Public data repo (Dec 2026)
+
+So this repo can be private, everything phones download lives in the public repo
+github.com/sivaramanrajamanickam/caro-data: releases `roadnet-latest` (road tiles, places, toll prices) and
+`places-latest` (offline place search), built there by its own monthly workflows (scripts in its routing/ and
+places/). The app's `OfflineRouting.BASE` and `OfflinePlaces.BASE` point there. Crash decoding files stay in this
+repo's `crash-mappings` release (crash_triage.py reads them through the API with the job token). Build artifacts
+are kept 7 days (private repos get 500 MB of artifact storage on the free plan).

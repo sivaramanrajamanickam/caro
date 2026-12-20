@@ -29,7 +29,7 @@ import java.util.zip.GZIPInputStream
  * strip around the route (about 10 km each side, a few MB) while there is signal. When the signal is gone, routes are
  * found on the phone ([OfflineRouter]) inside that strip.
  *
- * The network is published as ~0.2-degree tiles on the CARO GitHub release "roadnet-latest"
+ * The network is published as ~0.2-degree tiles on the release "roadnet-latest" of the public github.com/sivaramanrajamanickam/caro-data repo
  * (.github/workflows/road-network.yml, monthly from OpenStreetMap). Tiles stay on the phone and are reused by later
  * trips; ones not used for 60 days are deleted.
  */
@@ -153,7 +153,7 @@ class OfflineRouting(ctx: Context) {
     }
 
     companion object {
-        const val BASE = "https://github.com/sivaramanrajamanickam/caro/releases/download/roadnet-latest"
+        const val BASE = "https://github.com/sivaramanrajamanickam/caro-data/releases/download/roadnet-latest"
         const val BUFFER_M = 10_000.0
         const val DEFAULT_TILE_DEG = 0.2
         const val MAX_BYTES = 200L * 1024 * 1024

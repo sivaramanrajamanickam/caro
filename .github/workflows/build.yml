@@ -44,13 +44,14 @@ jobs:
           name: caro-apk
           path: app/build/outputs/apk/release/*.apk
           if-no-files-found: error
+          retention-days: 7
 
       - name: Upload R8 mapping (decodes crash reports)
         uses: actions/upload-artifact@v4
         with:
           name: caro-mapping
           path: app/build/outputs/mapping/release/mapping.txt
-          retention-days: 90
+          retention-days: 7
 
       - name: Publish R8 mapping by its map id (crash triage downloads it from here)
         if: github.event_name == 'push'
@@ -71,6 +72,7 @@ jobs:
           name: core-test-report
           path: core/build/reports/tests/
           if-no-files-found: ignore
+          retention-days: 3
 
   training-tests:
     runs-on: ubuntu-latest

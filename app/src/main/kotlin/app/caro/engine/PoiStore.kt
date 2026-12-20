@@ -16,7 +16,7 @@ import java.util.zip.GZIPInputStream
 
 /**
  * Petrol stations, EV chargers, food / coffee / mart brands, mosques and R&R for the "Nearby" button and the map icons.
- * One small file (~0.4 MB download) from the CARO "roadnet-latest" release, rebuilt monthly from OpenStreetMap and
+ * One small file (~0.4 MB download) from the "roadnet-latest" release of the public caro-data repo, rebuilt monthly from OpenStreetMap and
  * kept on the phone, so it works without signal.
  */
 class PoiStore(ctx: Context) {

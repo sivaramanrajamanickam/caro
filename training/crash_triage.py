@@ -37,9 +37,19 @@ def mapping_for(map_id: str, cache: dict) -> Path | None:
     if map_id in cache:
         return cache[map_id]
     path = Path(tempfile.gettempdir()) / f"mapping-{map_id}.txt"
-    url = f"https://github.com/{REPO}/releases/download/crash-mappings/mapping-{map_id}.txt"
     try:
-        urllib.request.urlretrieve(url, path)
+        # Through the API with the job's token, so it also works while the repository is private.
+        if "assets" not in cache:
+            rel = json.loads(urllib.request.urlopen(urllib.request.Request(
+                f"https://api.github.com/repos/{REPO}/releases/tags/crash-mappings",
+                headers={"Authorization": f"Bearer {TOKEN}", "Accept": "application/vnd.github+json"}), timeout=30).read().decode())
+            cache["assets"] = {a["name"]: a["url"] for a in rel.get("assets", [])}
+        asset = cache["assets"].get(f"mapping-{map_id}.txt")
+        if asset is None:
+            raise FileNotFoundError("not published")
+        req = urllib.request.Request(asset, headers={"Authorization": f"Bearer {TOKEN}", "Accept": "application/octet-stream"})
+        with urllib.request.urlopen(req, timeout=60) as r:
+            path.write_bytes(r.read())
     except Exception as e:
         print(f"no decoder file for map {map_id[:10]}: {e}")
         path = None

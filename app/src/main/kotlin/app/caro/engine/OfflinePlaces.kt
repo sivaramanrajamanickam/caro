@@ -121,7 +121,7 @@ class OfflinePlaces(private val ctx: Context) {
     }
 
     companion object {
-        const val BASE = "https://github.com/sivaramanrajamanickam/caro/releases/download/places-latest"
+        const val BASE = "https://github.com/sivaramanrajamanickam/caro-data/releases/download/places-latest"
     }
 }
 
