@@ -36,9 +36,10 @@ fun Location.toFix() = Fix(time, LatLng(latitude, longitude), if (hasAccuracy())
 
 enum class GpsMode(val intervalMs: Long, val highAccuracy: Boolean) {
     NAVIGATING(1_000, true),     // every second while guiding
-    RECORDING(2_000, true),      // record-only drives
-    STATIONARY(4_000, true),     // parked or stuck in a jam for a while: GPS every few seconds (still real GPS, so the
-                                 // moment the car moves it's seen: coarse Wi-Fi/cell positions have no speed and froze the car)
+    RECORDING(1_000, true),      // record-only drives
+    STATIONARY(3_000, true),     // record-only drive parked for a while: GPS every 3 s (still real GPS, so the moment the
+                                 // car moves it's seen: coarse Wi-Fi/cell positions have no speed and froze the car).
+                                 // Never used while navigating: the screen is on then and costs far more than the GPS.
     BROWSING(5_000, false),      // just looking at the map
 }
 
@@ -113,7 +114,7 @@ class TrackingService : LifecycleService() {
             val moving = (fix.speedMps ?: 0.0) > 1.5 || moved
             if (moving) { stationarySinceMs = 0L; stillAt = null }
             else if (stationarySinceMs == 0L) { stationarySinceMs = fix.timeMs; stillAt = fix.position }
-            val want = if (!moving && stationarySinceMs != 0L && fix.timeMs - stationarySinceMs > 120_000) GpsMode.STATIONARY else base
+            val want = if (recording && !moving && stationarySinceMs != 0L && fix.timeMs - stationarySinceMs > 120_000) GpsMode.STATIONARY else base
             if (source.mode != want) restart(want)
         }
         currentHandler = handler
@@ -131,18 +132,20 @@ class TrackingService : LifecycleService() {
     private val watchdog = android.os.Handler(android.os.Looper.getMainLooper())
     /**
      * GPS watchdog: the location service sometimes simply stops delivering (it happened on a drive until internet was
-     * switched off and on). No fix for 8 seconds: ask for updates again from scratch, at the full driving rate.
+     * switched off and on). No fix for 5 seconds (longer when parked and sampling slowly): ask for updates again
+     * from scratch, at the full driving rate.
      */
     private val watch = object : Runnable {
         override fun run() {
             val quiet = android.os.SystemClock.elapsedRealtime() - lastFixAtMs
-            if (quiet > 8_000 && currentHandler != null) {
+            val limit = maxOf(5_000L, (source.mode?.intervalMs ?: 1_000L) * 5 / 2)
+            if (quiet > limit && currentHandler != null) {
                 app.caro.engine.CrashLog.note("GPS quiet for ${quiet / 1000} s: restarting location updates")
                 stationarySinceMs = 0L; stillAt = null
                 source.stop(); currentHandler?.let { source.start(baseMode, it) }
                 lastFixAtMs = android.os.SystemClock.elapsedRealtime()
             }
-            watchdog.postDelayed(this, 4_000)
+            watchdog.postDelayed(this, 2_000)
         }
     }
 

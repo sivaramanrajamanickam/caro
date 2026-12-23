@@ -89,6 +89,7 @@ class AppContainer(ctx: Context) {
         it.offlineRouter = { offlineRouting.router() }
         // Toll prices not loaded yet (first start, or the file was still downloading): fetch them for the next plan.
         it.tollTable = { pois.tolls ?: null.also { scope.launch { runCatching { pois.refresh(network.online.value) } } } }
+        it.lightData = { pois.lights to pois.lightWaits }
         it.isOnline = { network.online.value }
         // Motorcycle routing on the phone: road network around the server's car route (or the straight line when
         // there's no server), which covers the rider's own lanes and short cuts nearby.
@@ -127,6 +128,8 @@ class AppContainer(ctx: Context) {
     val navigation: NavigationController by lazy { NavigationController(ctx, db, settings, routing, speaker).also {
         it.structures = structures; it.roadReports = roadReports
         it.tollTable = { pois.tolls }
+        it.lightData = { pois.lights to pois.lightWaits }
+        it.onLightsLearned = { scope.launch(kotlinx.coroutines.Dispatchers.IO) { pois.saveLightWaits() } }
         // Every route that becomes active (start, re-route) gets a silent offline copy of the map around it.
         it.onRouteActive = { e ->
             if (network.online.value) offlineMaps.auto(e.route.geometry, server.tileStyleUrl)

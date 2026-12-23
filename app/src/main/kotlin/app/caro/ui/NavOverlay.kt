@@ -259,6 +259,12 @@ fun NavOverlay(d: DriveUi, following: Boolean, viewMode: ViewMode, onToggleView:
                         Spacer(Modifier.width(10.dp))
                         Button(onClick = onEnd, colors = ButtonDefaults.buttonColors(containerColor = Bad), shape = RoundedCornerShape(14.dp)) { Text(if (d.mode == DriveMode.RECORDING) "Stop" else "End") }
                     }
+                    d.lightAhead?.let { (m, w) ->
+                        // Learned from drives through this light at this hour.
+                        val wait = if (w >= 90) "~${(w + 30) / 60} min" else "~${(w + 4) / 5 * 5} s"
+                        Text("🚦 Light in ${(m + 24) / 25 * 25} m · usually $wait wait now", style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Medium, color = Color(0xFFE65100), modifier = Modifier.padding(top = 4.dp))
+                    }
                     d.lastCheckSummary?.let { Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp)) }
                 }
             }

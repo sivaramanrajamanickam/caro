@@ -57,6 +57,8 @@ data class DriveUi(
     val speedLimitKmh: Int? = null,
     /** Toll still to pay on this route (sen), null when the route has no priced tolls. */
     val tollLeftSen: Int? = null,
+    /** Next traffic light ahead that drives have taught us about: (metres to it, usual wait in seconds). */
+    val lightAhead: Pair<Int, Int>? = null,
 )
 
 /** Journey mode prefix for motorcycle trips (e.g. "MOTO_FASTEST"), so they learn apart from car trips. */
@@ -107,9 +109,30 @@ class NavigationController(
     @Volatile var tollTable: (() -> app.caro.core.score.TollTable?)? = null
     @Volatile private var tollCharges: List<app.caro.core.score.TollCharge> = emptyList()
 
+    /** Traffic-light junctions and the waits learned at them; set by the app container. */
+    @Volatile var lightData: (() -> Pair<app.caro.core.nav.TrafficLights?, app.caro.core.nav.LightWaits?>)? = null
+    /** Called after a drive taught new light waits, to save them. */
+    @Volatile var onLightsLearned: (() -> Unit)? = null
+    @Volatile private var routeLights: List<Pair<Double, Int>> = emptyList()
+    private var lightWatcher: app.caro.core.nav.LightWatcher? = null
+    private var watcherLights: app.caro.core.nav.TrafficLights? = null
+    @Volatile private var lightsLearned = false
+
+    /** Measures the wait at every light the car goes through (any drive, with or without a route). */
+    private fun watchLights(fix: Fix) {
+        val (lights, waits) = lightData?.invoke() ?: return
+        if (lights == null || waits == null) return
+        if (lightWatcher == null || watcherLights !== lights) {
+            watcherLights = lights
+            lightWatcher = app.caro.core.nav.LightWatcher(lights) { id, t, s -> waits.add(id, t, s); lightsLearned = true }
+        }
+        lightWatcher?.update(fix)
+    }
+
     private fun watchReports(e: RouteEvaluation) {
         reportsJob?.cancel()
         tollCharges = emptyList()
+        routeLights = emptyList()
         val g = e.route.geometry; if (g.isEmpty()) return
         val repo = roadReports
         reportsJob = scope.launch {
@@ -120,6 +143,7 @@ class NavigationController(
             }
             tollCharges = charges
             planner?.tollCharges = charges
+            routeLights = withContext(Dispatchers.Default) { runCatching { lightData?.invoke()?.first?.on(e.route.line) }.getOrNull().orEmpty() }
             if (repo == null) return@launch
             val tolls = runCatching { repo.tolls(g.minOf { it.lat }, g.minOf { it.lon }, g.maxOf { it.lat }, g.maxOf { it.lon }) }.getOrDefault(emptyList())
             planner?.tolls = app.caro.core.score.ReportPenalty.tollsOn(e.route.line, tolls)
@@ -221,6 +245,7 @@ class NavigationController(
         val mock = mockFixes >= 3
         mockFixes = 0
         journeyId = null
+        if (lightsLearned) { lightsLearned = false; runCatching { onLightsLearned?.invoke() } }
         scope.launch(Dispatchers.IO) {
             delay(300)
             db.journeys().get(id)?.let {
@@ -403,6 +428,7 @@ class NavigationController(
     private fun handleFix(fix: Fix) {
         val id = journeyId ?: return
         if (fix.mock) mockFixes++
+        runCatching { watchLights(fix) }.onFailure { CrashLog.caught("lights", it) }
         buffer += GpsFixEntity(journeyId = id, timeMs = fix.timeMs, lat = fix.position.lat, lon = fix.position.lon,
             accuracyM = fix.accuracyM.toFloat(), speedMps = fix.speedMps?.toFloat(), bearingDeg = fix.bearingDeg?.toFloat())
         if (buffer.size >= 15) flush()
@@ -414,7 +440,7 @@ class NavigationController(
             // Recording only: still don't let an impossible GPS jump move the car on screen.
             val prev = _ui.value.lastFix
             val dt = prev?.let { ((fix.timeMs - it.timeMs) / 1000.0).coerceIn(0.2, 30.0) } ?: 1.0
-            val ok = prev == null || (fix.timeMs - prev.timeMs > 12_000 && fix.accuracyM <= 100) || (fix.accuracyM <= 60 && Geo.distanceM(prev.position, fix.position) <=
+            val ok = prev == null || (fix.timeMs - prev.timeMs > 4_000 && fix.accuracyM <= 100) || (fix.accuracyM <= 60 && Geo.distanceM(prev.position, fix.position) <=
                 (maxOf(prev.speedMps ?: 0.0, fix.speedMps ?: 0.0) + 4.0) * dt * 1.5 + minOf(fix.accuracyM, 30.0) + 10.0)
             if (ok) _ui.update { it.copy(lastFix = fix, recordedKm = it.recordedKm + km) }
             return
@@ -423,7 +449,13 @@ class NavigationController(
         val limit = runCatching { speedLimitAt(state, fix) }.getOrNull()
         val charges = tollCharges
         val tollLeft = if (charges.isEmpty()) null else charges.filter { it.alongM > state.distanceAlongM - 30 }.sumOf { it.sen }
-        _ui.update { it.copy(nav = state, lastFix = fix, recordedKm = it.recordedKm + km, speedLimitKmh = limit, tollLeftSen = tollLeft) }
+        val light = runCatching {
+            val (lights, waits) = lightData?.invoke() ?: (null to null)
+            if (lights == null || waits == null || routeLights.isEmpty()) null
+            else app.caro.core.nav.LightPenalty.ahead(routeLights, lights, waits, state.distanceAlongM, fix.timeMs)
+                ?.takeIf { it.second >= 15 }?.let { it.first.toInt() to it.second.toInt() }
+        }.getOrNull()
+        _ui.update { it.copy(nav = state, lastFix = fix, recordedKm = it.recordedKm + km, speedLimitKmh = limit, tollLeftSen = tollLeft, lightAhead = light) }
 
         runCatching { probeLevels(state.distanceAlongM, fix.timeMs) }
         runCatching { checkMissedTurns(state.distanceAlongM) }

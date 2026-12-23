@@ -67,6 +67,8 @@ class RoutingRepository(
 
     /** Official toll prices; set by the app container. */
     @Volatile var tollTable: (() -> app.caro.core.score.TollTable?)? = null
+    /** Traffic lights and the waits learned at them (phone only). */
+    @Volatile var lightData: (() -> Pair<app.caro.core.nav.TrafficLights?, app.caro.core.nav.LightWaits?>)? = null
 
     /** On-phone router for when the server can't be reached; set by the app container. */
     @Volatile var offlineRouter: (() -> app.caro.core.route.OfflineRouter?)? = null
@@ -200,12 +202,14 @@ class RoutingRepository(
                 (if (departureMs - System.currentTimeMillis() < 30 * 60_000L) runCatching { roadReports!!.hotspots(s, w, n, e) }.getOrDefault(emptyList()) else emptyList())
         }
         val priceTable = tollTable?.invoke()
+        val (lightsMap, lightWaits) = runCatching { lightData?.invoke() }.getOrNull() ?: (null to null)
         val tollClass = settings.current().tollClass
         val ranked = withContext(Dispatchers.Default) {
             val ev = RouteEvaluator(predictor)
             val w = ScoreWeights.of(mode, prefs)
             RouteRanker.rank(res.routes.map {
                 app.caro.core.score.ReportPenalty.apply(ev.evaluate(it, departureMs, System.currentTimeMillis(), wx?.condition ?: Condition.NORMAL, know, w, paceRatio), live, spots)
+                    .let { e -> runCatching { app.caro.core.nav.LightPenalty.apply(e, lightsMap, lightWaits, departureMs) }.getOrDefault(e) }
                     .let { e -> if (tolls.isEmpty()) e else e.copy(tollPlazas = app.caro.core.score.ReportPenalty.tollsOn(e.route.line, tolls).size) }
                     .let { e ->
                         when {

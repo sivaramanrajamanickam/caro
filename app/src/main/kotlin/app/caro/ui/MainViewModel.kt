@@ -529,6 +529,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         c.db.journeys().deleteAllFixes(); c.db.journeys().deleteAllCandidates(); c.db.journeys().deleteAllJourneys()
         c.db.learning().deleteTraversals(); c.db.learning().deleteLocalStats(); c.db.learning().deleteShortcuts()
         c.db.places().clearRecents()
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { c.pois.forgetLightWaits() }
         c.settings.setCalibration(DriverCalibration()); c.settings.resetDriverId()
         _toast.value = "All trips, GPS history and learned data deleted on this phone. Your ID was reset."
     }

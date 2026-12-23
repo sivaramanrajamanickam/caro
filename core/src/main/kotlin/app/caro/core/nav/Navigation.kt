@@ -77,9 +77,9 @@ class RouteTracker(val route: CandidateRoute, private val evaluation: RouteEvalu
         // last good fix, so every new fix looks like a "jump". If good fixes agree with each other for a few seconds,
         // trust them and pick the car up where it really is.
         var resync = false
-        // Stuck for too long on a stale position (no fix accepted for 12 s): a rough fix of where the car really is
+        // Stuck for too long on a stale position (no fix accepted for 4 s): a rough fix of where the car really is
         // beats a precise one from far back, so take it (up to 100 m accuracy) and pick the car up there.
-        val stale = lastGood != null && fix.timeMs - lastGoodMs > 12_000
+        val stale = lastGood != null && fix.timeMs - lastGoodMs > 4_000
         if (!plausible && stale && fix.accuracyM <= 100.0) { plausible = true; resync = true }
         if (!plausible && fix.accuracyM <= 40.0) {
             val prev = lastRejected
@@ -87,7 +87,7 @@ class RouteTracker(val route: CandidateRoute, private val evaluation: RouteEvalu
                 Geo.distanceM(prev.position, fix.position) <= (maxOf(prev.speedMps ?: 0.0, speedNow) + 6.0) * ((fix.timeMs - prev.timeMs) / 1000.0).coerceIn(0.5, 10.0) * 1.5 + 25.0
             rejectStreak = if (consistent) rejectStreak + 1 else 0
             lastRejected = fix
-            if (rejectStreak >= 2 || (lastGood != null && fix.timeMs - lastGoodMs > 20_000)) { plausible = true; resync = true }
+            if (rejectStreak >= 2 || (lastGood != null && fix.timeMs - lastGoodMs > 4_000)) { plausible = true; resync = true }
         }
 
         if (!plausible) {
