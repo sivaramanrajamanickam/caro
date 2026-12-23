@@ -37,7 +37,8 @@ fun Location.toFix() = Fix(time, LatLng(latitude, longitude), if (hasAccuracy())
 enum class GpsMode(val intervalMs: Long, val highAccuracy: Boolean) {
     NAVIGATING(1_000, true),     // every second while guiding
     RECORDING(2_000, true),      // record-only drives
-    STATIONARY(10_000, false),   // parked or stuck for a while: save battery
+    STATIONARY(4_000, true),     // parked or stuck in a jam for a while: GPS every few seconds (still real GPS, so the
+                                 // moment the car moves it's seen: coarse Wi-Fi/cell positions have no speed and froze the car)
     BROWSING(5_000, false),      // just looking at the map
 }
 
@@ -103,22 +104,52 @@ class TrackingService : LifecycleService() {
             ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION)
         val base = if (recording) GpsMode.RECORDING else GpsMode.NAVIGATING
         val handler: (Fix) -> Unit = { fix ->
+            lastFixAtMs = android.os.SystemClock.elapsedRealtime()
             controller.onFix(fix)
-            // Adaptive sampling: after 2 minutes without moving, slow GPS right down; speed up on movement.
-            val moving = (fix.speedMps ?: 0.0) > 1.5
-            if (moving) stationarySinceMs = 0L else if (stationarySinceMs == 0L) stationarySinceMs = fix.timeMs
+            // Adaptive sampling: after 2 minutes without moving, slow GPS down; back to every second on movement.
+            // Movement is seen from speed OR from the position itself (some fixes carry no speed).
+            val from = stillAt
+            val moved = from != null && fix.accuracyM < 50 && app.caro.core.geo.Geo.distanceM(from, fix.position) > 40 + fix.accuracyM
+            val moving = (fix.speedMps ?: 0.0) > 1.5 || moved
+            if (moving) { stationarySinceMs = 0L; stillAt = null }
+            else if (stationarySinceMs == 0L) { stationarySinceMs = fix.timeMs; stillAt = fix.position }
             val want = if (!moving && stationarySinceMs != 0L && fix.timeMs - stationarySinceMs > 120_000) GpsMode.STATIONARY else base
             if (source.mode != want) restart(want)
         }
         currentHandler = handler
+        baseMode = base
         source.start(base, handler)
+        lastFixAtMs = android.os.SystemClock.elapsedRealtime()
+        watchdog.removeCallbacksAndMessages(null)
+        watchdog.postDelayed(watch, 5_000)
         return START_STICKY
+    }
+
+    @Volatile private var lastFixAtMs = 0L
+    private var stillAt: app.caro.core.geo.LatLng? = null
+    private var baseMode = GpsMode.NAVIGATING
+    private val watchdog = android.os.Handler(android.os.Looper.getMainLooper())
+    /**
+     * GPS watchdog: the location service sometimes simply stops delivering (it happened on a drive until internet was
+     * switched off and on). No fix for 8 seconds: ask for updates again from scratch, at the full driving rate.
+     */
+    private val watch = object : Runnable {
+        override fun run() {
+            val quiet = android.os.SystemClock.elapsedRealtime() - lastFixAtMs
+            if (quiet > 8_000 && currentHandler != null) {
+                app.caro.engine.CrashLog.note("GPS quiet for ${quiet / 1000} s: restarting location updates")
+                stationarySinceMs = 0L; stillAt = null
+                source.stop(); currentHandler?.let { source.start(baseMode, it) }
+                lastFixAtMs = android.os.SystemClock.elapsedRealtime()
+            }
+            watchdog.postDelayed(this, 4_000)
+        }
     }
 
     private var currentHandler: ((Fix) -> Unit)? = null
     private fun restart(mode: GpsMode) { currentHandler?.let { source.start(mode, it) } }
 
-    override fun onDestroy() { source.stop(); super.onDestroy() }
+    override fun onDestroy() { watchdog.removeCallbacksAndMessages(null); source.stop(); super.onDestroy() }
 
     private fun notification(text: String): Notification {
         val nm = getSystemService(NotificationManager::class.java)

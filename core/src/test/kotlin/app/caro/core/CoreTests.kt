@@ -219,6 +219,17 @@ class CoreTests {
         assertTrue(s.offRoute)
     }
 
+    @Test fun trackerNeverStaysStuckAfterLaggingGps() {
+        val r = Fixtures.straightRoute()
+        val t = RouteTracker(r, null)
+        t.update(Fix(0, offset(Fixtures.KL, 500.0, 5.0), 5.0, 10.0, 90.0))
+        // GPS lags, then comes back 1.2 km further with only rough (70 m) accuracy, as after a stall in a busy area.
+        // The old gate rejected these forever (too far, accuracy too poor to resync): the car froze.
+        var s = t.update(Fix(1000, offset(Fixtures.KL, 1700.0, 30.0), 70.0, 22.0, 90.0))
+        for (k in 2..16) s = t.update(Fix(1000L * k, offset(Fixtures.KL, 1700.0 + 22.0 * (k - 1), 30.0), 70.0, 22.0, 90.0))
+        assertTrue("car picked up near ${s.distanceAlongM}", s.distanceAlongM > 1800.0)
+    }
+
     @Test fun trackerIgnoresImpossibleGpsJumpsAndHoldsWhenStopped() {
         val r = Fixtures.straightRoute()
         val t = RouteTracker(r, null)

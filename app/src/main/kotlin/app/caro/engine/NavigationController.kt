@@ -414,7 +414,7 @@ class NavigationController(
             // Recording only: still don't let an impossible GPS jump move the car on screen.
             val prev = _ui.value.lastFix
             val dt = prev?.let { ((fix.timeMs - it.timeMs) / 1000.0).coerceIn(0.2, 30.0) } ?: 1.0
-            val ok = prev == null || (fix.accuracyM <= 60 && Geo.distanceM(prev.position, fix.position) <=
+            val ok = prev == null || (fix.timeMs - prev.timeMs > 12_000 && fix.accuracyM <= 100) || (fix.accuracyM <= 60 && Geo.distanceM(prev.position, fix.position) <=
                 (maxOf(prev.speedMps ?: 0.0, fix.speedMps ?: 0.0) + 4.0) * dt * 1.5 + minOf(fix.accuracyM, 30.0) + 10.0)
             if (ok) _ui.update { it.copy(lastFix = fix, recordedKm = it.recordedKm + km) }
             return
