@@ -35,6 +35,8 @@ data class NavState(
     val offRoute: Boolean,
     val arrived: Boolean,
     val speedKmh: Double,
+    /** Lanes to show for the next maneuver (map data, or estimated on wide roads), the advised ones marked. */
+    val lanes: List<app.caro.core.model.Lane> = emptyList(),
 )
 
 /**
@@ -53,6 +55,10 @@ class RouteTracker(val route: CandidateRoute, private val evaluation: RouteEvalu
     private var rejectStreak = 0
     private var offStreak = ArrayList<Pair<Long, Double>>()   // (time, offset) of consecutive off-route fixes
     private var confirmedOff = false
+    private var alongMovedMs = 0L     // last time the car moved along the route (or a resync)
+    /** Times the tracker had to unfreeze itself (for diagnostics / tests). */
+    var unfreezes = 0
+        private set
     /** Fixes ignored as physically impossible (for diagnostics / tests). */
     var rejectedFixes = 0
         private set
@@ -81,6 +87,12 @@ class RouteTracker(val route: CandidateRoute, private val evaluation: RouteEvalu
         // beats a precise one from far back, so take it (up to 100 m accuracy) and pick the car up there.
         val stale = lastGood != null && fix.timeMs - lastGoodMs > 4_000
         if (!plausible && stale && fix.accuracyM <= 100.0) { plausible = true; resync = true }
+        // Last line of defence: GPS says the car is moving, but the car on screen hasn't moved along the route for 5 s.
+        // Whatever rule is holding it, start over from where GPS says the car is.
+        if (alongMovedMs == 0L) alongMovedMs = fix.timeMs
+        if (fix.accuracyM <= 100.0 && speedNow > 3.0 && !confirmedOff && fix.timeMs - alongMovedMs > 5_000) {
+            plausible = true; resync = true; unfreezes++; alongMovedMs = fix.timeMs
+        }
         if (!plausible && fix.accuracyM <= 40.0) {
             val prev = lastRejected
             val consistent = prev != null && fix.timeMs > prev.timeMs &&
@@ -103,8 +115,14 @@ class RouteTracker(val route: CandidateRoute, private val evaluation: RouteEvalu
         val stopped = speedNow < 1.2
 
         val window = 60  // vertices ahead to search: enough for a few hundred metres on urban roads
-        val snap = (if (resync) line.snap(fix.position, lastIndex.coerceAtLeast(0), line.points.size - 1)?.takeIf { it.offsetM <= 60 } else null)
-            ?: line.snap(fix.position, (lastIndex - 3).coerceAtLeast(0), (lastIndex + window).coerceAtMost(line.points.size - 1))
+        val tol = 35.0 + fix.accuracyM.coerceAtMost(40.0)
+        val windowSnap = line.snap(fix.position, (lastIndex - 3).coerceAtLeast(0), (lastIndex + window).coerceAtMost(line.points.size - 1))
+        val snap = (if (resync) line.snap(fix.position, lastIndex.coerceAtLeast(0), line.points.size - 1)?.takeIf { it.offsetM <= 60 }
+                ?: line.snap(fix.position)?.takeIf { it.offsetM <= 60 } else null)
+            ?: windowSnap?.takeIf { it.offsetM <= tol }
+            // Further ahead than the search window (fast road, GPS gap, dense road shape): look along the rest of the route.
+            ?: line.snap(fix.position, lastIndex.coerceAtLeast(0), line.points.size - 1)?.takeIf { it.offsetM <= tol }
+            ?: windowSnap
             ?: line.snap(fix.position)
             ?: return state(onRoute = true, fix = fix, snapPoint = null, snapBearing = null)
         val headingOk = fix.bearingDeg == null || speedNow < 3 || Geo.angleDiff(fix.bearingDeg, snap.bearingDeg) < 75
@@ -115,10 +133,13 @@ class RouteTracker(val route: CandidateRoute, private val evaluation: RouteEvalu
             offStreak.clear(); confirmedOff = false
             // Forward only (small backward slack for GPS noise); hold still while stopped.
             val advance = snap.distanceAlongM - lastAlong
-            if (firstFix || (!stopped && advance >= -25 && advance <= maxMoveM + 30)) {
+            if (firstFix) {
+                lastAlong = snap.distanceAlongM; lastIndex = snap.index; alongMovedMs = fix.timeMs
+            } else if (!stopped && advance >= -25 && advance <= maxMoveM + 30) {
+                if (snap.distanceAlongM > lastAlong + 0.5) alongMovedMs = fix.timeMs
                 lastAlong = maxOf(lastAlong, snap.distanceAlongM); lastIndex = snap.index
             } else if (stopped && advance > fix.accuracyM + 15 && advance <= maxMoveM + 30) {
-                lastAlong = snap.distanceAlongM; lastIndex = snap.index   // crept forward in a jam
+                lastAlong = snap.distanceAlongM; lastIndex = snap.index; alongMovedMs = fix.timeMs   // crept forward in a jam
             }
         } else if (!stopped) {
             offStreak += fix.timeMs to snap.offsetM
@@ -208,6 +229,11 @@ class RouteTracker(val route: CandidateRoute, private val evaluation: RouteEvalu
             offRoute = !onRoute,
             arrived = remainingM < 30 || (next?.type == ManeuverType.ARRIVE && next.distanceAlongM - along < 25),
             speedKmh = lastSpeed * 3.6,
+            lanes = if (idx < 0) emptyList() else runCatching {
+                val seg = route.segments.lastOrNull { it.startDistanceM <= (next?.distanceAlongM ?: along) - 1 }
+                val wide = seg != null && ("motorway" in seg.classes || seg.baseSpeedKmh >= 50 || seg.endLanes >= 2)
+                Instructions.planLanes(route.maneuvers, idx, lastSpeed, if (wide) maxOf(seg!!.endLanes, if ("motorway" in seg.classes) 3 else 2) else 0)?.lanes
+            }.getOrNull().orEmpty(),
         )
     }
 }
@@ -301,6 +327,21 @@ class AlertPlanner(private val route: CandidateRoute, private val evaluation: Ro
             ?.let { LevelCall(it.hint, LevelSource.GUESS, it.p).also { c -> levelHints[k] = c } }
     }
 
+    /** Lane advice for [m] that also thinks about the maneuver right after it. */
+    private fun laneText(m: Maneuver): String? {
+        if (m.lanes.isEmpty()) return null
+        val i = route.maneuvers.indexOf(m).takeIf { it >= 0 } ?: return Instructions.laneAdvice(m.lanes)
+        val p = Instructions.planLanes(route.maneuvers, i) ?: return null
+        if (p.lanes.none { it.preferred } && p.thenSide == null) return Instructions.laneAdvice(m.lanes)
+        return Instructions.planAdvice(p)
+    }
+
+    /** Side to be on for [m] without lane data: its own side, or the side of a turn that follows soon after. */
+    private fun laneSide(m: Maneuver): String? {
+        val i = route.maneuvers.indexOf(m).takeIf { it >= 0 } ?: return Instructions.sideFor(m)
+        return Instructions.planLanes(route.maneuvers, i)?.side
+    }
+
     /** Multi-lane road at this point? (fast road class; lane advice matters most there) */
     private fun wideAt(alongM: Double): Boolean {
         val seg = route.segments.lastOrNull { it.startDistanceM <= alongM - 1 } ?: route.segments.firstOrNull() ?: return false
@@ -357,7 +398,7 @@ class AlertPlanner(private val route: CandidateRoute, private val evaluation: Ro
                 d <= now -> fire(out, "now$key", AlertKind.MANEUVER_NOW, if (m.type == ManeuverType.ARRIVE) text else "$text now", urgent = true)
                 d <= mid -> {
                     fire(out, "mid$key", AlertKind.MANEUVER_MID, "In ${Instructions.distance(d)}, ${text.replaceFirstChar { it.lowercase() }}")
-                    Instructions.laneAdvice(m.lanes)?.let { fire(out, "lane$key", AlertKind.LANE, "$it to ${text.replaceFirstChar { c -> c.lowercase() }}", urgent = true) }
+                    laneText(m)?.let { fire(out, "lane$key", AlertKind.LANE, "$it to ${text.replaceFirstChar { c -> c.lowercase() }}", urgent = true) }
                 }
                 d <= far && d > mid * 1.5 && m.type != ManeuverType.ARRIVE ->
                     fire(out, "far$key", AlertKind.MANEUVER_FAR, "In ${Instructions.distance(d)}, ${text.replaceFirstChar { it.lowercase() }}")
@@ -370,10 +411,10 @@ class AlertPlanner(private val route: CandidateRoute, private val evaluation: Ro
                     "Important: ${text.replaceFirstChar { it.lowercase() }} in ${Instructions.distance(d)}. Missing it adds about $km.", urgent = cost >= 5000)
             }
             // Lane changes need more time on fast roads: warn early as well.
-            if (d in mid..far) Instructions.laneAdvice(m.lanes)?.let { fire(out, "lanefar$key", AlertKind.LANE, "Lane change ahead: ${it.replaceFirstChar { c -> c.lowercase() }}") }
+            if (d in mid..far) laneText(m)?.let { fire(out, "lanefar$key", AlertKind.LANE, "Lane change ahead: ${it.replaceFirstChar { c -> c.lowercase() }}") }
             // No lane data in the map: on wide roads, still tell the driver which side to be on, early enough
             // (about 300 m, more at speed) and again by ~100 m, before the turn, ramp, fork or flyover split.
-            if (m.lanes.isEmpty() && wideAt(m.distanceAlongM)) Instructions.sideFor(m)?.let { side ->
+            if (m.lanes.isEmpty() && wideAt(m.distanceAlongM)) laneSide(m)?.let { side ->
                 val prepare = maxOf(300.0, v * 20); val last = maxOf(100.0, v * 7)
                 if (d in (prepare * 0.6)..prepare) fire(out, "lprep$key", AlertKind.LANE, "Move to the $side lane now: ${text.replaceFirstChar { it.lowercase() }} in ${Instructions.distance(d)}")
                 else if (d in (last * 0.5)..last && "lprep$key" !in fired) fire(out, "llast$key", AlertKind.LANE, "Keep $side: ${text.replaceFirstChar { it.lowercase() }}", urgent = true)

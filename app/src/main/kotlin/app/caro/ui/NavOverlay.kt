@@ -103,9 +103,13 @@ private fun laneIcon(ind: String): ImageVector = when (ind) {
 @Composable
 private fun LaneRow(lanes: List<Lane>) {
     Row(Modifier.padding(top = 8.dp).clip(RoundedCornerShape(10.dp)).background(Color(0x33000000)).padding(4.dp), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+        val anyPreferred = lanes.any { it.preferred }
         lanes.forEach { l ->
-            Box(Modifier.size(34.dp).clip(RoundedCornerShape(6.dp)).background(if (l.valid) Color.White else Color(0x22FFFFFF)), contentAlignment = Alignment.Center) {
-                Icon(laneIcon(l.indications.firstOrNull() ?: "straight"), null, tint = if (l.valid) BrandDark else Color(0x88FFFFFF), modifier = Modifier.size(24.dp))
+            // Advised lane: bright green with a white arrow. Other lanes that work: white. Wrong lanes: faint.
+            val bg = when { l.preferred -> Color(0xFF2E9E5B); l.valid && !anyPreferred -> Color.White; l.valid -> Color(0xCCFFFFFF); else -> Color(0x22FFFFFF) }
+            val tint = when { l.preferred -> Color.White; l.valid -> BrandDark; else -> Color(0x88FFFFFF) }
+            Box(Modifier.size(if (l.preferred) 38.dp else 34.dp).clip(RoundedCornerShape(6.dp)).background(bg), contentAlignment = Alignment.Center) {
+                Icon(laneIcon(l.indications.firstOrNull() ?: "straight"), null, tint = tint, modifier = Modifier.size(24.dp))
             }
         }
     }
@@ -113,7 +117,7 @@ private fun LaneRow(lanes: List<Lane>) {
 
 @Composable
 fun NavOverlay(d: DriveUi, following: Boolean, viewMode: ViewMode, onToggleView: () -> Unit, onRecenter: () -> Unit, onEnd: () -> Unit, onAccept: () -> Unit, onDecline: () -> Unit,
-               inPip: Boolean = false, onPip: (() -> Unit)? = null, onReport: (() -> Unit)? = null, sos: (@Composable () -> Unit)? = null,
+               inPip: Boolean = false, onPip: (() -> Unit)? = null, onSkipStop: (() -> Unit)? = null, onReport: (() -> Unit)? = null, sos: (@Composable () -> Unit)? = null,
                online: Boolean = true, onNearby: (() -> Unit)? = null) {
     if (inPip) { PipOverlay(d); return }
     androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxSize()) {
@@ -135,7 +139,7 @@ fun NavOverlay(d: DriveUi, following: Boolean, viewMode: ViewMode, onToggleView:
                                     style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
                             }
                         }
-                        val lanes = nav?.nextManeuver?.lanes.orEmpty()
+                        val lanes = nav?.lanes?.ifEmpty { null } ?: nav?.nextManeuver?.lanes.orEmpty()
                         if (lanes.isNotEmpty() && (nav?.distanceToManeuverM ?: 9999.0) < 1500) LaneRow(lanes)
                     }
                 }
@@ -214,6 +218,22 @@ fun NavOverlay(d: DriveUi, following: Boolean, viewMode: ViewMode, onToggleView:
         // Trip bar: full width at the bottom upright; sideways it sits under the instruction card on the left.
         Column(Modifier.align(if (wide) Alignment.BottomStart else Alignment.BottomCenter).then(if (wide) cardWidth.padding(start = 10.dp) else Modifier.fillMaxWidth())) {
             if (!wide) Row(Modifier.align(Alignment.End).padding(14.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) { buttons() }
+            // Heading to a stop on the way: say so clearly, with where the trip goes next and a way to skip it.
+            if (d.mode == DriveMode.NAVIGATING && d.stopIcon != null) {
+                Surface(shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp), color = Color(0xFFFFF3E0), shadowElevation = 6.dp,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp)) {
+                    Row(Modifier.padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(d.stopIcon, style = MaterialTheme.typography.titleLarge)
+                        Spacer(Modifier.width(10.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text("Stop: ${d.destinationName.orEmpty()}", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold,
+                                color = Color(0xFF6D3A00), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            d.stopThen?.let { Text("Then on to $it", style = MaterialTheme.typography.labelMedium, color = Color(0xFF8A5A2B), maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                        }
+                        if (onSkipStop != null) androidx.compose.material3.TextButton(onClick = onSkipStop) { Text("Skip", color = Color(0xFFB45309), fontWeight = FontWeight.Bold) }
+                    }
+                }
+            }
             Surface(shape = if (wide) RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp) else RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp), shadowElevation = 12.dp) {
                 Column(Modifier.navigationBarsPadding().padding(horizontal = 18.dp, vertical = 12.dp)) {
                     if (d.rechecking) LinearProgressIndicator(Modifier.fillMaxWidth().height(3.dp))
@@ -261,8 +281,13 @@ fun NavOverlay(d: DriveUi, following: Boolean, viewMode: ViewMode, onToggleView:
                     }
                     d.lightAhead?.let { (m, w) ->
                         // Learned from drives through this light at this hour.
-                        val wait = if (w >= 90) "~${(w + 30) / 60} min" else "~${(w + 4) / 5 * 5} s"
-                        Text("🚦 Light in ${(m + 24) / 25 * 25} m · usually $wait wait now", style = MaterialTheme.typography.labelMedium,
+                        val wait = when {
+                            w <= 0 -> " · learning its timing"
+                            w < 8 -> " · usually green"
+                            w >= 90 -> " · usually ~${(w + 30) / 60} min wait now"
+                            else -> " · usually ~${(w + 4) / 5 * 5} s wait now"
+                        }
+                        Text("🚦 Traffic light in ${(m + 24) / 25 * 25} m$wait", style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.Medium, color = Color(0xFFE65100), modifier = Modifier.padding(top = 4.dp))
                     }
                     d.lastCheckSummary?.let { Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp)) }

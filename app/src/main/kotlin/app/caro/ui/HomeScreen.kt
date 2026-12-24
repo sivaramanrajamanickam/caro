@@ -109,6 +109,7 @@ fun HomeScreen(vm: MainViewModel) {
                 r.ranked.flatMap { it.evaluation.route.geometry.filterIndexed { i, _ -> i % 25 == 0 } }, 1300)
             else if (r == null) plan.destination?.let { m.moveTo(it.position, 14.0) }
         }
+        LaunchedEffect(map, inPip) { map?.compact = inPip }
         LaunchedEffect(map, drive.mode, drive.route) {
             val m = map ?: return@LaunchedEffect
             when (drive.mode) {
@@ -142,7 +143,7 @@ fun HomeScreen(vm: MainViewModel) {
                 onToggleView = { viewMode = viewMode.next(); map?.follow(viewMode); following = true },
                 onRecenter = { map?.follow(viewMode); following = true },
                 onEnd = vm::endDrive, onAccept = { vm.c.navigation.acceptSuggestion() }, onDecline = { vm.c.navigation.declineSuggestion() },
-                inPip = inPip, onPip = (ctx as? app.caro.MainActivity)?.let { a -> { a.enterPip() } }, onReport = vm::beginReport, sos = { SosButton(vm) },
+                inPip = inPip, onPip = (ctx as? app.caro.MainActivity)?.let { a -> { a.enterPip() } }, onSkipStop = vm::skipStop, onReport = vm::beginReport, sos = { SosButton(vm) },
                 online = online, onNearby = vm::openNearby)
             if (!inPip) Box(Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 120.dp).panelWidth()) { SosBanner(vm) }
             if (reportAt != null && !inPip) Box(Modifier.align(Alignment.BottomCenter).panelWidth().navigationBarsPadding()) {

@@ -203,6 +203,22 @@ class CaroMapController(private val map: MapLibreMap, private val style: Style, 
 
     fun stopFollowing() { following = false }
 
+    /**
+     * Mini (picture-in-picture) window: flat map, one zoom level out and 15 frames a second. A tilted 3D view loads
+     * several times more map tiles, which a small window doesn't need and which used up memory when another app
+     * (e.g. YouTube) was playing alongside.
+     */
+    var compact = false
+        set(v) {
+            if (field == v) return
+            field = v
+            runCatching { view.setMaximumFps(if (v) 15 else 60) }
+            lastPosition?.let { if (following) runCatching { moveCamera(it, lastBearing, 0) } }
+        }
+
+    /** The phone is short of memory: let the map drop the tiles and images it doesn't need right now. */
+    fun lowMemory() { runCatching { view.onLowMemory() } }
+
     private var lastPosition: LatLng? = null
 
     private fun moveCamera(p: LatLng, bearing: Double, durationMs: Int) {
@@ -215,6 +231,11 @@ class CaroMapController(private val map: MapLibreMap, private val style: Style, 
         val left = if (sideways) minOf(w * 0.48, 470.0 * dp) + 10 * dp else 0.0
         val right = if (sideways) 84.0 * dp else 0.0
         val b = CameraPosition.Builder().target(MLatLng(p.lat, p.lon))
+        if (compact) {
+            b.zoom(15.8).tilt(0.0).bearing(bearing).padding(0.0, h * 0.2, 0.0, 0.0)
+            map.easeCamera(CameraUpdateFactory.newCameraPosition(b.build()), durationMs)
+            return
+        }
         when (viewMode) {
             ViewMode.DRIVE_3D -> b.zoom(17.3).tilt(60.0).bearing(bearing).padding(left, h * (if (sideways) 0.30 else 0.42), right, 0.0)
             ViewMode.HEADING_UP -> b.zoom(16.5).tilt(0.0).bearing(bearing).padding(left, h * (if (sideways) 0.15 else 0.25), right, 0.0)
@@ -375,7 +396,20 @@ fun CaroMap(
             }
         }
         lifecycle.addObserver(obs)
-        onDispose { lifecycle.removeObserver(obs); view.onDestroy() }
+        // Memory warnings from the system (another app playing video, many apps open): free map memory early instead
+        // of being killed.
+        val mem = object : android.content.ComponentCallbacks2 {
+            override fun onTrimMemory(level: Int) {
+                if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+                    app.caro.engine.CrashLog.note("memory low (level $level): map trimmed")
+                    runCatching { view.onLowMemory() }
+                }
+            }
+            override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {}
+            @Deprecated("Deprecated in Java") override fun onLowMemory() { runCatching { view.onLowMemory() } }
+        }
+        ctx.registerComponentCallbacks(mem)
+        onDispose { ctx.unregisterComponentCallbacks(mem); lifecycle.removeObserver(obs); view.onDestroy() }
     }
     AndroidView(factory = { view }, modifier = modifier)
 }

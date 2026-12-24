@@ -57,7 +57,10 @@ data class DriveUi(
     val speedLimitKmh: Int? = null,
     /** Toll still to pay on this route (sen), null when the route has no priced tolls. */
     val tollLeftSen: Int? = null,
-    /** Next traffic light ahead that drives have taught us about: (metres to it, usual wait in seconds). */
+    /** Driving to a stop on the way (petrol, food...): its icon, and where the trip goes after it. */
+    val stopIcon: String? = null,
+    val stopThen: String? = null,
+    /** Next traffic light ahead on the route: (metres to it, usual wait in seconds, 0 while still learning it). */
     val lightAhead: Pair<Int, Int>? = null,
 )
 
@@ -163,7 +166,8 @@ class NavigationController(
     @Volatile var levelProbe: ((Double, Double, Double, Double) -> List<app.caro.core.nav.RoadPiece>)? = null
     private var lastPos: LatLng? = null
 
-    data class Leg(val chosen: RankedRoute, val all: List<RankedRoute>, val destination: LatLng, val name: String, val rainNote: String? = null)
+    data class Leg(val chosen: RankedRoute, val all: List<RankedRoute>, val destination: LatLng, val name: String, val rainNote: String? = null,
+                   val icon: String? = null)
 
     private val pendingLegs = ArrayDeque<Leg>()
     private var currentMode: RouteMode = RouteMode.FASTEST
@@ -178,7 +182,7 @@ class NavigationController(
      * Adds a stop on the way while driving: route from here to the stop now, then from the stop on to where you
      * were going (and any later stops stay as they were). Returns an error message, or null when done.
      */
-    suspend fun insertStop(stop: LatLng, name: String): String? {
+    suspend fun insertStop(stop: LatLng, name: String, icon: String? = null): String? {
         val fix = _ui.value.lastFix ?: return "Waiting for GPS"
         val dest = destination ?: return "Not navigating"
         val destName = _ui.value.destinationName ?: "your destination"
@@ -193,7 +197,7 @@ class NavigationController(
             onServerResult?.invoke(true)
             pendingLegs.addFirst(Leg(b, onward.ranked, dest, destName))
             closeJourney()
-            beginLeg(Leg(a, toStop.ranked, stop, name), first = false)
+            beginLeg(Leg(a, toStop.ranked, stop, name, icon = icon ?: "📍"), first = false, added = true)
             null
         } catch (e: kotlinx.coroutines.CancellationException) { throw e
         } catch (e: Exception) {
@@ -212,7 +216,24 @@ class NavigationController(
         TrackingService.start(ctx, recordOnly = false)
     }
 
-    private fun beginLeg(leg: Leg, first: Boolean) {
+    /** Drops the stop the car is heading to and goes straight on to the next one (or the destination). */
+    suspend fun skipStop(): String? {
+        val next = pendingLegs.firstOrNull() ?: return "No stop to skip"
+        val fix = _ui.value.lastFix ?: return "Waiting for GPS"
+        val s = settings.current()
+        return try {
+            val res = routing.plan(fix.position, next.destination, System.currentTimeMillis(), s.mode, s.prefs, driverHash(settings.ensureDriverId()),
+                s.calibration.ratio, 3, startBearing = fix.bearingDeg?.takeIf { (fix.speedMps ?: 0.0) > 3.0 })
+            val best = res.ranked.firstOrNull() ?: return "No route from here"
+            pendingLegs.removeFirstOrNull()
+            closeJourney()
+            beginLeg(Leg(best, res.ranked, next.destination, next.name, icon = next.icon), first = false)
+            null
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e
+        } catch (e: Exception) { "Couldn't skip the stop (${if (e is java.io.IOException) "no internet" else e.javaClass.simpleName})" }
+    }
+
+    private fun beginLeg(leg: Leg, first: Boolean, added: Boolean = false) {
         val id = UUID.randomUUID().toString()
         journeyId = id; destination = leg.destination
         val e = leg.chosen.evaluation
@@ -230,10 +251,15 @@ class NavigationController(
         }
         val prev = _ui.value
         _ui.value = DriveUi(DriveMode.NAVIGATING, e, leg.name, startedMs = if (first) System.currentTimeMillis() else prev.startedMs,
-            recordedKm = if (first) 0.0 else prev.recordedKm, stopsLeft = pendingLegs.size)
+            recordedKm = if (first) 0.0 else prev.recordedKm, stopsLeft = pendingLegs.size,
+            stopIcon = if (pendingLegs.isNotEmpty()) (leg.icon ?: "📍") else null, stopThen = pendingLegs.lastOrNull()?.name)
         val via = e.route.mainRoads(1).firstOrNull()?.let { "Via $it. " } ?: ""
-        speak(Alert("start$id", AlertKind.MANEUVER_FAR, (if (first) "Starting route. " else "Next stop: ${leg.name}. ") + via +
-            "About ${(e.predictedS / 60).toInt().coerceAtLeast(1)} minutes." + (leg.rainNote?.let { " $it. Ride carefully." } ?: "")))
+        val mins = "About ${(e.predictedS / 60).toInt().coerceAtLeast(1)} minutes."
+        speak(Alert("start$id", AlertKind.MANEUVER_FAR, when {
+            added -> "Going to ${leg.name} first. $mins Then on to ${pendingLegs.lastOrNull()?.name ?: "your destination"}."
+            first -> "Starting route. $via$mins"
+            else -> "Next stop: ${leg.name}. $via$mins"
+        } + (leg.rainNote?.let { " $it. Ride carefully." } ?: "")))
     }
 
     /** Closes the current leg's journey record (for learning) without stopping GPS. */
@@ -452,8 +478,9 @@ class NavigationController(
         val light = runCatching {
             val (lights, waits) = lightData?.invoke() ?: (null to null)
             if (lights == null || waits == null || routeLights.isEmpty()) null
-            else app.caro.core.nav.LightPenalty.ahead(routeLights, lights, waits, state.distanceAlongM, fix.timeMs)
-                ?.takeIf { it.second >= 15 }?.let { it.first.toInt() to it.second.toInt() }
+            else routeLights.firstOrNull { it.first > state.distanceAlongM + 5 }?.takeIf { it.first - state.distanceAlongM <= 300 }?.let { (at, i) ->
+                (at - state.distanceAlongM).toInt() to (waits.expected(lights.id(i), fix.timeMs)?.toInt() ?: 0)
+            }
         }.getOrNull()
         _ui.update { it.copy(nav = state, lastFix = fix, recordedKm = it.recordedKm + km, speedLimitKmh = limit, tollLeftSen = tollLeft, lightAhead = light) }
 

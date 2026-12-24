@@ -230,6 +230,18 @@ class CoreTests {
         assertTrue("car picked up near ${s.distanceAlongM}", s.distanceAlongM > 1800.0)
     }
 
+    @Test fun trackerFollowsAfterAGapOnADenselyDrawnRoad() {
+        // Route drawn every 5 m (curvy roads look like this): the usual search window covers only ~300 m ahead.
+        val r = Fixtures.straightRoute(n = 401, spacingM = 5.0)
+        val t = RouteTracker(r, null)
+        for (k in 0..5) t.update(Fix(1000L * k, offset(Fixtures.KL, 100.0 + 25.0 * k, 3.0), 5.0, 25.0, 90.0))
+        // No GPS for 20 s, then it comes back 500 m further on, precise.
+        var s = t.update(Fix(25_000, offset(Fixtures.KL, 725.0, 3.0), 5.0, 25.0, 90.0))
+        for (k in 1..6) s = t.update(Fix(25_000L + 1000 * k, offset(Fixtures.KL, 725.0 + 25.0 * k, 3.0), 5.0, 25.0, 90.0))
+        assertEquals(875.0, s.distanceAlongM, 30.0)
+        assertFalse(s.offRoute)
+    }
+
     @Test fun trackerIgnoresImpossibleGpsJumpsAndHoldsWhenStopped() {
         val r = Fixtures.straightRoute()
         val t = RouteTracker(r, null)

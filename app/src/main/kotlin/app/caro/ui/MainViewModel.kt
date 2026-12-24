@@ -399,12 +399,19 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             _nearby.update { if (it?.category == cat) it.copy(hits = hits, loading = false, onRoute = onRoute) else it }
         }
     }
+    fun skipStop() { viewModelScope.launch { c.navigation.skipStop()?.let { _toast.value = it } } }
+
     fun pickNearby(h: app.caro.core.places.PoiHit) {
         _nearby.value = null
         val name = (PoiLook.brandName(h.poi.brand) ?: h.poi.brandName.ifBlank { null })?.let { b -> if (h.poi.name.isBlank() || h.poi.name == b) b else h.poi.name } ?: h.poi.name.ifBlank { h.poi.category.label }
         if (drive.value.mode == DriveMode.NAVIGATING) {
             _toast.value = "Adding $name…"
-            viewModelScope.launch { _toast.value = c.navigation.insertStop(h.poi.position, name) ?: "Stop added: $name. Then on to your destination." }
+            val icon = when (h.poi.category) {
+                app.caro.core.places.PoiCategory.FUEL -> "⛽"; app.caro.core.places.PoiCategory.EV -> "🔌"; app.caro.core.places.PoiCategory.FOOD -> "🍔"
+                app.caro.core.places.PoiCategory.COFFEE -> "☕"; app.caro.core.places.PoiCategory.MART -> "🛒"; app.caro.core.places.PoiCategory.MOSQUE -> "🕌"
+                app.caro.core.places.PoiCategory.REST -> "🅿"
+            }
+            viewModelScope.launch { _toast.value = c.navigation.insertStop(h.poi.position, name, icon) ?: "Stop added: $name. Then on to your destination." }
         } else choose(Destination(name, h.poi.category.label, h.poi.position))
     }
     fun nearbyOther() { _nearby.value = null; if (drive.value.mode == DriveMode.NAVIGATING) addStopWhileDriving() else go(Screen.SEARCH) }

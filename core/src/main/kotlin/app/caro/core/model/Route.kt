@@ -21,7 +21,8 @@ enum class ManeuverType {
 }
 
 /** One lane at an intersection, as tagged in OpenStreetMap (turn:lanes). Lane 0 is the leftmost. */
-data class Lane(val indications: List<String>, val valid: Boolean)
+/** [preferred]: the lane CARO advises (a valid lane that also suits the turn after this one). */
+data class Lane(val indications: List<String>, val valid: Boolean, val preferred: Boolean = false)
 
 data class Maneuver(
     val type: ManeuverType,
